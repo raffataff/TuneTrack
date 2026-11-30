@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-custom-mountain-rock",
+ "name": "Mountain Rock",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "custom",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "rock custom"
+ ],
+ "description": "MODO DRUM kit 'Mountain Rock' (RockCustom drums), GM mapping.",
+ "state": "modo-drum-custom-mountain-rock.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Custom\\Mountain Rock.mdrp",
+ "created": "2026-11-30 15:17",
+ "role": "drums"
+}

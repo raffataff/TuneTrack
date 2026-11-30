@@ -535,7 +535,15 @@ def _meta(d: Path, **update) -> dict:
     return meta
 
 
+def _whole(d: Path, meta: dict) -> None:
+    """A finished take whose files were cleaned keeps only its record: say so instead of a missing-file error."""
+    if not (d / "project.json").is_file():
+        raise ValueError(f"{meta['id']} was cleaned up after it was {meta.get('state')}: only its record is left "
+                         "(its work, if accepted, is in the session)")
+
+
 def _report(d: Path, meta: dict, trial: bool = True) -> dict:
+    _whole(d, meta)
     session = session_root(d)
     base, doc = _read_json(d / "base.json"), _read_json(d / "project.json")
     ch = changes(base, doc)
@@ -665,6 +673,8 @@ def take_audition(take: str | None = None, session: str | None = None) -> dict:
     """Render a take so it can be heard next to the session (take=None renders the session itself: the "A" of an
     A/B). Returns the audio file, its loudness and warnings, and the revision that was rendered."""
     d = _take_dir(take, session) if take else studio.session_path(session)
+    if take:
+        _whole(d, _meta(d))
     rep = api.preview(str(d))
     mix = rep.get("mix") or {}
     return {"take": _meta(d)["id"] if take else None, "file": rep["files"][0], "rev": _read_json(d / "project.json").get("rev"),
@@ -811,6 +821,7 @@ def take_accept(take: str, on_conflict: str = "fail", session: str | None = None
         b.close_auditions(meta["id"], "accepted")
         sound = studio.new_parts_to_sound(b, _new_parts(base, doc), meta.get("seat"), meta["id"])
     _leave(d)
+    _auto_clean(path)
     out = {"accepted": True, "take": meta["id"], "rev": p.rev, "changes": len(ch)}
     if done:
         out["task_done"] = done
@@ -897,38 +908,57 @@ def take_discard(take: str, session: str | None = None) -> dict:
         if t and t["state"] in studio.OPEN:  # the work is gone but the task is not: whoever discards decides
             out["task"] = (f"{t['id']} is still {t['state']}: task_update(\"{t['id']}\", state=\"cancelled\") if the "
                            f"work is not wanted, or state=\"queued\" to have it done again in a new take.")
+    _auto_clean(session_root(d))
     return out
 
 
-def take_cleanup(older_than_days: float = 0.0, dry_run: bool = True, session: str | None = None) -> dict:
-    """Delete the folders of takes that are over: accepted (their work is in the session) and closed ones (returned
-    for good, discarded, put away empty). Open and handed-in takes are never touched. older_than_days: keep the
-    ones that ended more recently than this. dry_run (the default) only lists what would go. The board's log still
-    says what happened to each take; what is deleted is its copy of the project and its renders."""
-    if studio.me() != roles.YOU:
-        raise PermissionError("Takes are deleted by the user")
-    path = studio.session_path(session)
+AUTO_CLEAN_DAYS = 1.0  # a take that ended this long ago is cleaned when the next take is accepted or discarded
+
+
+def _clean(path: Path, older_than_days: float, dry_run: bool, by: str) -> dict:
     before = time.time() - 86400 * max(0.0, float(older_than_days))
     gone, kept = [], 0
     for meta in studio.take_index(path):
         d = path / "takes" / str(meta.get("id"))
-        if meta.get("state") not in ("accepted", "rejected") or not (d / "take.json").is_file():
+        rest = [e for e in d.iterdir() if e.name != "take.json"] if d.is_dir() else []
+        if meta.get("state") not in ("accepted", "rejected") or not rest:  # live, or cleaned already
             kept += 1
             continue
         ended = float(meta.get("accepted") or meta.get("closed") or (d / "take.json").stat().st_mtime)
         if ended > before:
             kept += 1
             continue
-        size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+        size = sum(f.stat().st_size for e in rest for f in ([e] if e.is_file() else e.rglob("*")) if f.is_file())
         if not dry_run:
-            shutil.rmtree(d)
+            for e in rest:
+                shutil.rmtree(e, ignore_errors=True) if e.is_dir() else e.unlink(missing_ok=True)
         gone.append({"take": meta["id"], "seat": meta.get("seat"), "state": meta["state"], "name": meta.get("name"),
                      "mb": round(size / 1e6, 2)})
     out = {"deleted" if not dry_run else "would_delete": gone, "kept": kept,
            "mb": round(sum(g["mb"] for g in gone), 2)}
     if not dry_run and gone:
-        studio.log("take", str(path), state="cleaned", ids=[g["take"] for g in gone], by=studio.me())
+        studio.log("take", str(path), state="cleaned", ids=[g["take"] for g in gone], by=by)
     return out
+
+
+def _auto_clean(path: Path) -> None:
+    """Housekeeping after a take ends: clean the session's takes that ended over AUTO_CLEAN_DAYS ago. Never fails
+    the accept or discard that triggered it."""
+    try:
+        _clean(Path(path), AUTO_CLEAN_DAYS, False, "auto")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def take_cleanup(older_than_days: float = 0.0, dry_run: bool = True, session: str | None = None) -> dict:
+    """Clean takes that are over: accepted (their work is in the session) and closed ones (returned for good,
+    discarded, put away empty). Their copy of the project and their renders are deleted; take.json, the record the
+    crew review and the final listen read (who, why it came back, the revision it went into), stays. Open and
+    handed-in takes are never touched. older_than_days: keep the ones that ended more recently than this. dry_run
+    (the default) only lists what would go. Takes ending also cleans those over AUTO_CLEAN_DAYS old on its own."""
+    if studio.me() != roles.YOU:
+        raise PermissionError("Takes are deleted by the user")
+    return _clean(studio.session_path(session), older_than_days, dry_run, studio.me())
 
 
 def take_sync(take: str | None = None, on_conflict: str = "fail", session: str | None = None) -> dict:

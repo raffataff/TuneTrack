@@ -22,6 +22,7 @@ target_sources(tunetrack-engine PRIVATE
     src/Session.cpp
     src/FaustNodes.cpp
     src/Params.cpp
+    src/Foreground.cpp
     src/SfzNode.cpp)
 
 target_include_directories(tunetrack-engine PRIVATE src gen third_party/faust)

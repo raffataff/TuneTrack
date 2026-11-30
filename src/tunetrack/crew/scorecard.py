@@ -108,8 +108,8 @@ def crew_scorecard(session: str | None = None) -> dict:
                 if "input_tokens" in e or "output_tokens" in e:
                     r["metered"] += 1
                     r["tokens"] += int(e.get("input_tokens") or 0) + int(e.get("output_tokens") or 0)
-                if e.get("cost_usd") is not None:
-                    r["priced"] += 1
+                if e.get("cost_usd") is not None and _billing(e, occ.get(seat, {}).get("runner") or "") == "api":
+                    r["priced"] += 1  # a plan run's dollar figure is its API-rate price, not money spent
                     r["cost_usd"] += float(e["cost_usd"])
                 err = e.get("error") or ""
                 # tool calls that failed (the end event's tool_errors, or tool events with ok=False)
@@ -145,6 +145,51 @@ def crew_scorecard(session: str | None = None) -> dict:
     return {"session": str(path), "name": path.name, "rows": out,
             "totals": {k: round(sum(r[k] for r in out), 4 if k == "cost_usd" else 1)
                        for k in (*_COUNTS, "minutes", "cost_usd")}}
+
+
+_TOK = ("input_tokens", "output_tokens", "cached_tokens")
+_API_BILLED = ("kilo",)  # apps billed per token; Claude, Codex and Antigravity runs spend the user's plan usage
+
+
+def _billing(e: dict, runner: str) -> str:
+    """'api' (the run cost real dollars) or 'plan' (it spent subscription usage). Runs logged before the end event
+    said so: Kilo is API-billed, every other app a plan (a Claude run's dollar figure was only its API-rate price)."""
+    return e.get("billing") or ("api" if runner in _API_BILLED else "plan")
+
+
+def crew_tokens(session: str | None = None) -> dict:
+    """What this project's agent runs used, from its activity log: input/output tokens (input counts cached reads;
+    cached_tokens is that part, where the run reported it) and the dollars spent, in total and per agent app.
+    Dollars count only for API-billed runs (Kilo, or Claude on an API key); a run on a plan (Claude or Codex
+    sign-in, Antigravity) spends plan usage instead, so its API-rate price is not a cost. metered: runs that
+    reported tokens; priced: API-billed runs that reported dollars; plan_runs: runs on a plan. Runs by agents that
+    join from outside (seat_join) report nothing, so they are not in it."""
+    path = studio.session_path(session)
+    blank = lambda: {**{k: 0 for k in _TOK}, "cost_usd": 0.0, "runs": 0, "metered": 0, "priced": 0,  # noqa: E731
+                     "plan_runs": 0}
+    total, by, runner = blank(), {}, {}
+    for e in studio.events(0, 10 ** 9, str(path))["events"]:
+        if e.get("kind") != "run" or e.get("what") not in ("start", "end"):
+            continue
+        seat = e.get("seat") or ""
+        if e["what"] == "start":
+            runner[seat] = e.get("runner") or "other"
+            continue
+        app = runner.pop(seat, "other")
+        api = _billing(e, app) == "api"
+        for r in (total, by.setdefault(app, blank())):
+            r["runs"] += 1
+            r["plan_runs"] += not api
+            if any(k in e for k in _TOK):
+                r["metered"] += 1
+                for k in _TOK:
+                    r[k] += int(e.get(k) or 0)
+            if api and e.get("cost_usd") is not None:
+                r["priced"] += 1
+                r["cost_usd"] += float(e["cost_usd"])
+    for r in (total, *by.values()):
+        r["cost_usd"] = round(r["cost_usd"], 4)
+    return {"session": str(path), "name": path.name, **total, "by_runner": by}
 
 
 def as_markdown(card: dict) -> str:

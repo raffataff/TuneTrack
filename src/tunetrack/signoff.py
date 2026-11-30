@@ -10,6 +10,10 @@ A seat can also be asked for options: it hands in two or three takes for one tas
 
 Each stop is a Needs You item with a "stage" and options whose "do" says what the answer does; carry() does it.
 A take that has no stop in its way goes on as before: to the Producer's agent, or to the user when there is none.
+
+The end of the job is a stop too (stage "export"): once the crew has nothing left to do, the user is asked to export
+the final mix. Their OK renders it (review.finalize), and a last item (stage "delivered") hands them the files, where
+they are, the numbers and what is still open.
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ from .model import session_root
 PLAN_SEATS = ("producer", "review")  # seats whose tasks can wait for the user's OK
 OPTIONS = (0, 2, 3)  # how many takes a seat offers for one task (0: just the one)
 AWAY_MINUTES = 20
-STAGES = ("signoff", "confirm", "plan", "choose")
+STAGES = ("signoff", "confirm", "plan", "choose", "export", "delivered")
 _PLAN_QUIET = 3.0  # seconds without a new task before an outside app's plan is put to the user
 CHANGES_SHOWN = 30  # of the session changes a Producer's run made, on its plan ticket
 
@@ -438,6 +442,19 @@ def carry(a: dict, ref: str, text: str, session: str | None) -> dict:
                                        + (f": {text}" if text else "."))
         if not pass_on:
             _accept(chosen, "fail", session)
+    elif do == "export":
+        from . import review
+        review.START_FINAL(session)
+    elif do == "more":
+        if not text:
+            raise ValueError("Say what the Producer should change before the export")
+        with studio._Board(session) as b:
+            studio._new_task(b, "producer", "The user's notes before the final export",
+                             f"The user heard the finished cue and is not ready to export it: {text}\n\n"
+                             "Hand out the tasks that answer these notes (task_add), or make the change yourself if "
+                             "it is yours. When everything is in, the user is asked to export again.")
+    elif do in ("later", "ok"):
+        pass  # nothing to carry out: the item just closes
     elif do == "plan_ok":
         with studio._Board(session) as b:
             for t in b.st["tasks"]:
@@ -565,3 +582,98 @@ def hand_over(take: str, summary: str = "", to: str = "producer", check: list | 
         b.st["routed"][meta["id"]] = meta.get("submitted")  # the floor does not route it again
         out["task"] = audition_task(b, meta, note)["id"]
     return out
+
+
+# ---- the end of the job: the final export -----------------------------------------------------------------------------
+
+def _rev(path: Path):
+    try:
+        return json.loads((path / "project.json").read_text(encoding="utf-8")).get("rev")
+    except (OSError, ValueError):
+        return None
+
+
+def _last_result(st: dict, seat: str) -> str:
+    done = [t for t in st["tasks"] if t["seat"] == seat and t["state"] == "done" and t.get("result")]
+    return max(done, key=lambda t: t.get("updated") or 0)["result"].strip() if done else ""
+
+
+def _sender(st: dict) -> str:
+    return "producer" if st["seats"]["producer"]["occupant"] else roles.YOU
+
+
+def offer_export(session: str | None, running: set | None = None) -> dict | None:
+    """The crew is finished: no task open, no run going, no take waiting. Ask the user to export the final mix,
+    once for each state of the board (a version, and how many tasks are closed), so "not yet" and notes that change
+    nothing do not ask again until there is more work behind it. Returns the item, or None."""
+    if running:
+        return None
+    from . import review
+    st = studio.read(session)
+    if not any(t["state"] == "done" for t in st["tasks"]) or any(t["state"] in studio.OPEN for t in st["tasks"]):
+        return None
+    if any(a["state"] == "open" and a.get("stage") in ("export", "delivered") for a in st["attention"]):
+        return None
+    path = studio.session_path(session)
+    if any(k.get("state") in ("open", "submitted") for k in studio.take_index(path)):
+        return None
+    rev = _rev(path)
+    fin = review.final_status(str(path)) or {}
+    if fin.get("rev") == rev and fin.get("state") in ("rendering", "done"):
+        return None  # a person's ready verdict in the Review seat has rendered this version already
+    mark = f"{rev}:{sum(1 for t in st['tasks'] if t['state'] not in studio.OPEN)}"
+    if any(a.get("stage") == "export" and a.get("mark") == mark for a in st["attention"]):
+        return None
+    lines = [f"Every task is done and nothing is waiting. EXPORT renders the song as it is now (version {rev}) to "
+             f"renders/{review._slug(path.name)}_final.wav, measures it and files a Final mix report. Then you get "
+             "the files, where they are and the numbers, here on Needs You."]
+    for seat, who in (("producer", "The Producer"), ("review", "Review")):
+        said = _last_result(st, seat)
+        if said:
+            lines.append(f"{who}: {said[:600]}")
+    opts = [{"label": "Export the final mix", "do": "export"}]
+    if (st["seats"]["producer"]["occupant"] or {}).get("kind") == "agent":
+        opts.append({"label": "Not yet: notes for the Producer\u2026", "do": "more"})
+    opts.append({"label": "Not yet", "do": "later"})
+    with studio._Board(session) as b:
+        return _item(b, "export", "The song is finished: export the final mix?", "\n\n".join(lines), opts,
+                     _sender(b.st), mark=mark, rev=rev)
+
+
+def delivered(session: str | None, rec: dict) -> dict:
+    """The final mix is rendered: put the files, their place and the numbers in front of the user."""
+    num = lambda v, u="": "?" if v is None else f"{v}{u}"  # noqa: E731
+    files = [str(x) for x in rec.get("files") or [rec.get("file")] if x]
+    main = Path(files[0]) if files else None
+    fmt = rec.get("file_format") or {}
+    if isinstance(fmt, list):
+        fmt = fmt[0] if fmt else {}
+    spec = ", ".join(x for x in (f"{fmt['sample_rate']} Hz" if fmt.get("sample_rate") else None,
+                                 f"{fmt['bits']}-bit" if fmt.get("bits") else None,
+                                 f"{fmt['channels']} ch" if fmt.get("channels") else None) if x)
+    lines = [f"Folder: {main.parent}" if main else "No file was written.",
+             *[f"File: {x}" for x in files],
+             f"{num(rec.get('duration_s'), ' s')}, " + ("one-shot" if rec.get("loop") == "off" else f"looped ({rec.get('loop')})")
+             + (f", {spec}" if spec else ""),
+             f"{num(rec.get('lufs'), ' LUFS')}, true peak {num(rec.get('true_peak_dbtp'), ' dBTP')}, "
+             f"crest {num(rec.get('crest_db'), ' dB')}",
+             f"Report {rec.get('report')}: the numbers, what is still open and the takes and reviews that made it."]
+    still = (rec.get("checks") or []) + (rec.get("warnings") or [])
+    if still:
+        lines.append("Still open: " + "; ".join(still[:8]) + (" ..." if len(still) > 8 else ""))
+    said = _last_result(studio.read(session), "producer")
+    if said:
+        lines.append(f"The Producer: {said[:600]}")
+    with studio._Board(session) as b:
+        return _item(b, "delivered", f"Final mix ready: {main.name if main else 'nothing written'}", "\n".join(lines),
+                     [{"label": "Got it", "do": "ok"}], _sender(b.st), files=files, report=rec.get("report"),
+                     rev=rec.get("rev"), final={k: rec.get(k) for k in ("duration_s", "loop", "lufs", "true_peak_dbtp",
+                                                                       "crest_db", "checks", "warnings")})
+
+
+def export_failed(session: str | None, error: str) -> dict:
+    """The final render broke: say so, with a key to try again."""
+    with studio._Board(session) as b:
+        return _item(b, "export", "The final mix did not render", f"{error}\n\nFix what it names and try again.",
+                     [{"label": "Try again", "do": "export"}, {"label": "Not now", "do": "later"}], _sender(b.st),
+                     rev=_rev(studio.session_path(session)))

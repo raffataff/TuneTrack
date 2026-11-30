@@ -18,7 +18,8 @@ in the other):
 - sections, energy_arc, bar_lufs: does each section do what the form says? B differs from A in level, brightness,
   density or who leads; a build rises bar by bar; a loop's last bar flows into its first.
 - masking: each track's vs_rest_db in its main band. The lead sits at 0 or above; under about -10 a part is barely
-  heard. pairs are two parts fighting for one band, with the bars.
+  heard. pairs are two parts fighting for one band, with the bars. leads: which tracks count as the lead.
+- dynamics: per track, its loudness while it plays (lufs), crest_db and jumps (bars where it leaps out).
 - verify: pitches that are silent or much quieter (outside the instrument's range), parts that sound transposed,
   slow attacks on short notes, bars with notes but no sound (a dynamics CC at 0), and what each drum note really
   sounds like. Trust these over patch names."""
@@ -45,7 +46,20 @@ palette; [name] is a built-in synth, real patches come first when the genre is a
   [filter] on the master
 - Action, EDM: 120-150 | minor, four on the floor | a kit or [drums], [reese_bass] or [analog_bass],
   [saw_pluck] arps, [supersaw] lead, bass and pads ducked from the kick
-- Puzzle, casual: 100-130 | major with chromatic passing notes | [mallet] [pluck], pizzicato, staccato bass"""
+- Puzzle, casual: 100-130 | major with chromatic passing notes | [mallet] [pluck], pizzicato, staccato bass
+- Rock: 100-160 | Mixolydian, minor pentatonic, power chords | live kit, bass on the kick, doubled guitars
+- Metal: 90-220 | minor, Phrygian, power chords | double kick, palm-muted chugs, harmonised leads; tight
+- Jazz: 55-200+ swung | ii-V-I, sevenths and extensions | walking bass, ride, rootless comping, horns
+- Hip hop: 85-95 swung or 130-150 half-time | 2-4 chord minor loops | kick, snare, 808, one loop, hat rolls
+- Celtic, medieval: reels 100-120, jigs 6/8 | Dorian, Mixolydian, drones | fiddle, whistle, harp, bodhran; AABB
+- Western, country: 60-100 or 90-140 | Andalusian minor, or I-IV-V | twang guitar, whistle, trumpet, gallop
+- East Asian: free to 170 | in, yo, Chinese pentatonic | koto or guzheng, shakuhachi or erhu, taiko, bends
+- Funk, soul, disco: 95-128 | dominant 9 vamps, ii-V | interlocking 16ths, slap bass, clav, horn stabs
+- Pop: 90-128 | I-V-vi-IV, a climbing pre-chorus | lean, modern, a hook-first topline
+- Latin: 85-210 by style | montunos, Andalusian, minor loops | clave first, congas, timbales, tumbao bass, horns
+- Reggae, ska, dub: 65-140 | 2-4 chords | one drop, off-beat skank and organ bubble, bass as melody, dub echoes
+- Blues: 50-180 | 12-bar dominant 7ths, blue notes | shuffle swing, call and response, bends, turnarounds
+- Anime, J-pop, JRPG: 120-190 | royal road IV-V-iii-vi, key lifts | A-B-sabi form, busy bass, kime hits"""
 
 PRODUCER = """Craft: what you decide.
 Form by what the brief asks for (set it with markers and project_set(loop=...)). The forms below are examples,
@@ -84,7 +98,9 @@ boss, theme tunes and songs full, concert and film pieces symphonic, the rest me
 """ + GENRES + """
 Style sheets give each seat the detail of one genre (a genre with no sheet needs none: set "none" and write
 it from what you know): project_set(brief={"style": <name>}) with chiptune, lofi,
-orchestral, epic, synthwave, cozy, ambient, horror, electronic or playful ("none" for none). Unset, the words of
+orchestral, epic, synthwave, cozy, ambient, horror, electronic, playful, rock, metal, jazz, hiphop, celtic, western,
+eastasian, funk, pop, latin, reggae, blues or anime ("none" for
+none). Unset, the words of
 brief.genre pick one. Set it while planning, before any part is written.
 
 Acoustic and orchestral parts need sampled instruments (patch: or sfz:). When status() shows none for the palette
@@ -219,7 +235,8 @@ SOUND = """Craft: the right instrument for the part.
   chiptune, ambient and lo-fi, and as support layers. A synth is never passed off as an orchestra: when the
   palette the brief needs is not installed, that is a blocker for the user (ask_human), not something to cover.
 - HALion Sonic and Groove Agent load empty: "vst3:<plugin>" without a patch renders silence. MODO DRUM plays
-  without one.
+  without one, but its kits are patches tagged "modo drum" (each with its kit name and style in the patch name):
+  pick the kits that suit the genre and audition a few against the groove instead of using the default.
 - Every part is written before you choose: choose against what it plays (range, short fast notes or long lines,
   how loud and how soft).
   Shortlist by tag and name, then audition([...]) the shortlist in one call (up to 12; phrase="melody", "bass",
@@ -277,6 +294,23 @@ MIX = """Craft: balance first, then tone, then space.
   attack 0.002, release 0.12, makeup 0. A key that rings through the whole beat clamps instead of pumping: use a
   short key (a muted ghost-kick track works; a key still drives the compressor when muted). Waves plugins cannot
   be keyed. The report lists connections under sidechains.
+- Gain staging: a render warning that a track or bus "peaks at +x dBFS" is the clip lamp. Fix it where it says:
+  before the fader, an insert's output or makeup gain, or builtin:gain ahead of the hot plugin; after the fader, the fader.
+  Then raise nothing else to make up for it: the master is normalised anyway.
+- Dynamics, by reading listen()'s dynamics: a part with jumps (bars where it leaps out of its own level) gets those
+  notes tamed - volume automation there, or builtin:compressor with threshold a few dB under its loud notes, ratio
+  3-4, attack 0.005, release 0.1, makeup back to level. Drums with crest_db under 8 are squashed: undo or soften what
+  is on them. To control a part but keep its punch: attack 0.02-0.03 lets the hit through. Parallel punch on drums:
+  ratio 6-10, fast attack, mix 0.3-0.5.
+- Glue: a bus holding the drums (or the whole band) with a gentle compressor, ratio 2, attack 0.03, release 0.2-0.4,
+  taking 1-3 dB; "vst3:SSL Native Bus Compressor 2" for rock, synthwave and EDM. The master limiter handles peaks:
+  a master compressor only for glue, ratio 2 or less. Orchestral, ambient and cosy music keeps its dynamics - tame
+  spikes, do not flatten swells. After any compressor, render: crest_db and range_lu say what it did.
+- The lead: listen()'s leads names the track masking holds on top. When it is wrong or missing, add "lead" to the
+  real lead's role (track_update(role="violin lead")) - its range checks stay.
+- Tonal balance: render()'s band warnings move with the session's style (lo-fi may be dark, chiptune bright). They
+  are rules of thumb; a reference recording beats them: project_set(brief={"reference_file": <path>}) when the user
+  gives one, and every listen() compares the mix with it.
 - A section that needs a different balance: automation(track, "volume_db", points); an EQ band or any effect
   setting for a section: automation(track, param, points, device=<effect index>).
 - Loudness: the master is normalised to target_lufs (-16 by default). Menu and background cues sit at -18 to -20,

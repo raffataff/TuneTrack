@@ -627,12 +627,28 @@ def test_take_cleanup_deletes_only_takes_that_are_over(song):
     assert takes.take_cleanup(older_than_days=1)["would_delete"] == []  # they ended a moment ago
     done = takes.take_cleanup(dry_run=False)
     assert [g["take"] for g in done["deleted"]] == ids[:2]
-    assert [t["id"] for t in studio.take_index(Path(song))] == ids[2:]
-    assert (76, 0.0) in piano(song)  # what was accepted is in the session, not in the folder that went
+    for i in ids[:2]:  # only the record is left: who, what state, when (the crew review reads it)
+        assert [f.name for f in (Path(song) / "takes" / i).iterdir()] == ["take.json"]
+    assert [t["id"] for t in studio.take_index(Path(song))] == ids  # the record is still indexed
+    assert takes.take_cleanup(dry_run=False)["deleted"] == []  # cleaning twice finds nothing
+    with pytest.raises(ValueError, match="cleaned up"):
+        takes.take_diff(ids[0])
+    assert (76, 0.0) in piano(song)  # what was accepted is in the session, not in the files that went
     assert takes.take_new("Next", None, "composer", use=False)["take"] == "tk5"  # ids are not reused
     studio.seat_join("producer")
     with pytest.raises(PermissionError):
         takes.take_cleanup(dry_run=False)
+
+
+def test_ending_a_take_cleans_the_old_finished_ones(song, monkeypatch):
+    studio.seat_assign("composer", "human")
+    old, new = (takes.take_new(n, None, "composer", use=False)["take"] for n in ("Old", "New"))
+    takes.take_discard(old)
+    assert (Path(song) / "takes" / old / "project.json").exists()  # ended a moment ago: kept
+    monkeypatch.setattr(takes, "AUTO_CLEAN_DAYS", 0.0)
+    takes.take_discard(new)  # ending the next take cleans both
+    for i in (old, new):
+        assert [f.name for f in (Path(song) / "takes" / i).iterdir()] == ["take.json"]
 
 
 def test_an_export_says_which_takes_it_does_not_contain(song):
@@ -846,7 +862,7 @@ def test_seats_that_add_tasks_are_shown_the_open_work(song, tmp_path):
 
 AUDITIONER = """
     take = re.search(r"handed in (tk\\d+)", prompt)
-    say(type="usage", input_tokens=900, output_tokens=100, cost_usd=0.02)
+    say(type="usage", input_tokens=900, output_tokens=100, cost_usd=0.02, billing="api")
     if take:
         tool("take_accept"); takes.take_accept(take.group(1))
     tool("status")
@@ -915,3 +931,14 @@ def test_a_runs_usage_is_kept_on_its_end_event_and_in_the_scorecard(song, tmp_pa
     [row] = [r for r in scorecard.crew_scorecard()["rows"] if r["seat"] == "producer"]
     assert (row["runner"], row["model"], row["tokens"], row["metered"], row["priced"]) == ("script", main, 1000, 1, 1)
     assert row["usd_per_take"] == 0.02 and row["tokens_per_take"] == 1000  # one finished task, no takes of its own
+
+
+def test_a_finished_crew_asks_you_to_export(song, tmp_path, monkeypatch):
+    monkeypatch.setattr(floor, "ASK_EXPORT", True)
+    seat("producer", agent(tmp_path, "producer", PRODUCER))
+    seat("composer", agent(tmp_path, "composer", COMPOSER))
+    floor.kickoff("A hopeful night-drive theme")
+    out = floor.Floor(song).run(poll=0.05)
+    items = studio.attention_list()["needs_you"]
+    assert out["tasks"] == [] and [a["stage"] for a in items] == ["export"]
+    assert items[0]["title"].startswith("The song is finished")

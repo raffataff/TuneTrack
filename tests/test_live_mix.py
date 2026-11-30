@@ -92,7 +92,7 @@ def test_the_desk_moves_a_fader_on_the_engine_it_plays_and_nowhere_else(tmp_path
         assert server.live_mix([{"id": tid, "db": 0}], take=tk)["live"] is False  # the engine plays the session
         assert _level(livehost._player.engine, tmp_path) == pytest.approx(before - 12, abs=0.05)
     finally:
-        server.live_off()
+        livehost.off()
 
 
 def test_a_new_level_on_an_automated_fader_moves_its_curve(tmp_path):

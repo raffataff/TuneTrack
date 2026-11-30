@@ -5,6 +5,7 @@
 // command per line on stdin; replies and events come back on stdout as lines starting with "@@ ".
 //
 //   tunetrack-engine [--no-device] [--device <name part>] [--inputs] [--per-sample] [--threads <n>]
+//     --standby: prepared for real-time play but with no device open yet ("device" opens one later)
 //   tunetrack-engine --render <spec.json> <out.wav> [--per-sample] [--threads <n>]
 //   tunetrack-engine --devices
 //   tunetrack-engine --describe <plugin.vst3> <out.xml>   (used by the engine itself)
@@ -484,6 +485,7 @@ public:
     Offline beginOffline()
     {
         Offline o { deviceManager.getCurrentAudioDevice() != nullptr, false, session.sampleRate, session.blockSize, session.offline };
+        busyOffline = true;
         if (o.live)
             deviceManager.removeAudioCallback (this);
         transport.in.audio = nullptr;
@@ -502,6 +504,7 @@ public:
 
     void endOffline (const Offline& o)
     {
+        busyOffline = false;
         if (o.reprepared)
             session.prepare (o.sr, o.block, o.offline);
         if (o.live)
@@ -610,8 +613,12 @@ public:
     }
 
     // ---- commands (message thread) ----
-    void handleLine (const juce::String& line)
+    // `n` numbers the lines as stdin delivered them. A "stop" takes effect on the reading thread the moment it
+    // arrives (see main), even while the message thread is busy loading plugins; a "play" sent before it and
+    // handled after it must not start the transport again.
+    void handleLine (const juce::String& line, int64 n = 0)
     {
+        lineNow = n;
         juce::var cmd;
         if (juce::JSON::parse (line, cmd).failed() || ! cmd.isObject())
         {
@@ -658,6 +665,8 @@ public:
                 transport.seekRequest = (int64) (double) cmd["from"];
             if (! cmd["loop"].isVoid())
                 transport.looping = (bool) cmd["loop"];
+            if (stopLine.load() > lineNow)
+                return reply (cmd, object ({ { "playing", false } }));  // a stop sent after it already stopped it
             transport.playing = true;
             return reply (cmd, object ({ { "playing", true } }));
         }
@@ -857,6 +866,40 @@ public:
             const auto err = session.saveState (cmd["ref"].toString(), juce::File (cmd["file"].toString()));
             return err.isEmpty() ? reply (cmd, object ({})) : fail (cmd, err);
         }
+        if (op == "adopt")
+        {
+            // {ref, file, state: the name the next spec gives the state file, params: the settings it gives}
+            const auto err = session.adopt (cmd["ref"].toString(), juce::File (cmd["file"].toString()),
+                                            cmd["state"].toString(), cmd["params"]);
+            return err.isEmpty() ? reply (cmd, object ({})) : fail (cmd, err);
+        }
+        if (op == "params")
+        {
+            juce::Array<juce::var> list;
+            const auto err = session.listParams (cmd["ref"].toString(), cmd["query"].toString(), list);
+            if (err.isNotEmpty())
+                return fail (cmd, err);
+            return reply (cmd, object ({ { "params", juce::var (list) }, { "total", list.size() } }));
+        }
+        if (op == "param_text")
+        {
+            // {ref, name, value: 0..1} -> {text}; or {ref, name, text} -> {value, note?}
+            const auto ref = cmd["ref"].toString(), name = cmd["name"].toString();
+            if (! cmd["text"].isVoid())
+            {
+                float v = 0.0f;
+                juce::String note;
+                const auto err = session.paramValue (ref, name, cmd["text"].toString(), v, note);
+                if (err.isNotEmpty())
+                    return fail (cmd, err);
+                juce::String shown;
+                session.paramText (ref, name, v, shown);
+                return reply (cmd, object ({ { "value", v }, { "text", shown }, { "note", note } }));
+            }
+            juce::String text;
+            const auto err = session.paramText (ref, name, (float) (double) cmd["value"], text);
+            return err.isEmpty() ? reply (cmd, object ({ { "text", text } })) : fail (cmd, err);
+        }
         if (op == "devices")
             return reply (cmd, object ({ { "devices", listDevices() }, { "inputs", listDevices (true) },
                                          { "current", juce::var (deviceInfo().get()) } }));
@@ -926,6 +969,7 @@ public:
         auto o = status();
         o->setProperty ("ev", "tick");
         o->setProperty ("peaks", session.peaks());
+        o->setProperty ("edits", session.windowEdits());
         juce::Array<juce::var> ins;
         if (auto* d = deviceManager.getCurrentAudioDevice())
             for (int c = 0; c < juce::jmin ((int) inPeak.size(), d->getActiveInputChannels().countNumberOfSetBits()); ++c)
@@ -1043,6 +1087,9 @@ public:
     double probeSince = 0.0;  // when the ready probe of the render being handled started
     std::function<void()> onRendered;  // --render: quit once the render has been written
     bool stopAtEnd = true, loaded = false, perSample = false;
+    std::atomic<bool> busyOffline { false };  // an offline op owns the transport: an early stop must leave it alone
+    std::atomic<int64> stopLine { 0 };        // the last line that was a "stop" taken early (handleLine)
+    int64 lineNow = 0;                        // message thread: the line being handled
 };
 }  // namespace tt
 
@@ -1111,7 +1158,7 @@ int main (int argc, char* argv[])
     }
 
     app->session.prepare (48000.0, 512, args.contains ("--no-device"));
-    if (! args.contains ("--no-device"))
+    if (! args.contains ("--no-device") && ! args.contains ("--standby"))
     {
         const int d = args.indexOf ("--device");
         app->wantInputs = args.contains ("--inputs");
@@ -1129,11 +1176,24 @@ int main (int argc, char* argv[])
     std::thread ([app]
     {
         std::string line;
+        juce::int64 n = 0;
         while (std::getline (std::cin, line))
         {
             const auto text = juce::String::fromUTF8 (line.c_str());
-            if (text.trim().isNotEmpty())
-                juce::MessageManager::callAsync ([app, text] { app->handleLine (text); });
+            if (text.trim().isEmpty())
+                continue;
+            ++n;
+            // stop now, not after whatever the message thread is in the middle of (a reload can take seconds)
+            if (text.contains ("\"stop\"") && ! app->busyOffline.load())
+            {
+                juce::var cmd;
+                if (juce::JSON::parse (text, cmd).wasOk() && cmd["op"].toString() == "stop")
+                {
+                    app->transport.playing = false;
+                    app->stopLine = n;
+                }
+            }
+            juce::MessageManager::callAsync ([app, text, n] { app->handleLine (text, n); });
         }
         juce::MessageManager::callAsync ([app] { app->quit(); });  // the parent went away
     }).detach();

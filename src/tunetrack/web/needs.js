@@ -7,12 +7,12 @@
 // Loaded after studio.js and uses its globals (ST, api, esc, h, title, abKeys, wireAb, hush, ...).
 "use strict";
 const TTNeeds = (() => {
-  const { ST, AB, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, workRoll, workPicture, ticketEl, refresh, call } = window.TTStudio;
+  const { ST, AB, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl, refresh, call } = window.TTStudio;
   const N = { el: null, cur: null, sig: "", B: null, hear: new Audio(), diffs: {} };
   const VERB = { sign: "LISTEN & SIGN OFF", decide: "LISTEN & DECIDE", confirm: "CONFIRM", plan: "APPROVE PLAN",
-    choose: "CHOOSE", unblock: "UNBLOCK", provide: "PROVIDE", answer: "ANSWER" };
+    choose: "CHOOSE", unblock: "UNBLOCK", provide: "PROVIDE", answer: "ANSWER", export: "EXPORT", delivered: "FINAL MIX" };
   const kindOf = (a) => a.stage === "signoff" ? (a.options.some((o) => o.do === "pass") ? "sign" : "decide")
-    : a.stage ? ({ confirm: "confirm", plan: "plan", choose: "choose" })[a.stage] || "answer"
+    : a.stage ? ({ confirm: "confirm", plan: "plan", choose: "choose", export: "export", delivered: "delivered" })[a.stage] || "answer"
     : a.take ? "decide" : a.kind === "blocker" ? "unblock" : a.kind === "input" ? "provide" : "answer";
   const items = () => (ST.board ? ST.board.needs_you : []).slice().sort((x, y) => x.created - y.created);
   const from = (a) => a.from === "you" ? (a.kind === "blocker" ? "Floor" : "Studio") : title(a.from);
@@ -69,6 +69,7 @@ const TTNeeds = (() => {
     const body = w.querySelector(".nyBody");
     if (k === "plan") planWork(body, a);
     else if (k === "choose") chooseWork(body, a);
+    else if (k === "export" || k === "delivered") finalWork(body, a);
     else if (a.take) takeWork(body, a);
     else {
       body.classList.add("nyTicket"); body.appendChild(ticketEl(a));
@@ -85,19 +86,22 @@ const TTNeeds = (() => {
       case "confirm": return `The Producer heard ${esc(a.take)} and wants to <b>${esc({ accept: "accept it", return: "send it back", discard: "discard it" }[p.decision] || p.decision)}</b>. Confirm it, overrule it, or ask the Producer to listen again.`;
       case "plan": return `${a.from === "producer" ? "The Producer" : seat} wants to hand out these tasks. Nothing starts until you approve. Change a title or a detail, drop a task or add one first if you like.`;
       case "choose": return `The ${seat} seat made ${(a.takes || []).length} versions of ${esc(a.task || "this task")}. Hear each one and keep the one you want.`;
+      case "export": return a.mark ? "The crew has nothing left to do. Hear the song as it is, then export the final mix, or say what should change first." : "";
+      case "delivered": return "The final mix is rendered. Play it, open its folder, or read the report.";
       default: return "";
     }
   }
 
   // ---- answering a stop ------------------------------------------------------------------------------------------
-  const needsText = (a, o) => (o.do === "return" && !o.confirm) || o.do === "ask" || o.do === "plan_back";
+  const needsText = (a, o) => (o.do === "return" && !o.confirm) || o.do === "ask" || o.do === "plan_back" || o.do === "more";
   const HINT = { return: "Say what has to change, so the seat can act on it.", ask: "Say what the Producer should listen for.",
-    plan_back: "Say what to change in the plan." };
+    plan_back: "Say what to change in the plan.", more: "Say what the Producer should change before the export." };
   const PLACE = { sign: "A note for the Producer, or what has to change if you send it back",
     decide: "What has to change, if you send it back: bars, tracks, what you heard",
     confirm: "Your note: needed to send it back or to ask again, optional otherwise",
     plan: "What to change, to send the plan back (or a note to go with your OK)",
-    choose: "What you liked about it, or what was wrong with all of them" };
+    choose: "What you liked about it, or what was wrong with all of them",
+    export: "What should change first, if you send notes to the Producer", delivered: "A note to keep with it (optional)" };
   function answers(foot, a) {
     const k = kindOf(a), opts = a.options.filter((o) => k !== "choose" || o.do !== "choose");
     const tk = a.take && takeOf(a.take), canAsk = (k === "sign" || k === "decide") && tk && tk.task;
@@ -120,6 +124,10 @@ const TTNeeds = (() => {
       case "ask": return "The Producer listens again, with your note, before deciding.";
       case "plan_ok": return "The tasks go to their seats and start.";
       case "plan_back": return "The Producer revises the plan with your note. Nothing starts yet.";
+      case "export": return "Render the song as it is now as the final mix, measure it and file the report. The files come back here.";
+      case "more": return "The Producer gets your notes as a task. You are asked again once they are in.";
+      case "later": return "Close this. The crew stays as it is; export from here the next time the crew finishes.";
+      case "ok": return "Clear it from Needs You. The files and the report stay where they are.";
       default: return TIP[o.do] || "";
     }
   }
@@ -151,7 +159,65 @@ const TTNeeds = (() => {
   const DONE = { pass: (a) => `${a.take} passed to the Producer.`, accept: (a) => `${a.take} merged into the song.`,
     return: (a) => `${a.take || "It"} went back to the ${title(a.from === "producer" ? (takeOf(a.take) || {}).seat || "seat" : a.from)}.`,
     discard: (a) => `${a.take} discarded.`, ask: () => "The Producer will hear it again.", plan_ok: () => "Plan approved: the tasks go to their seats.",
-    plan_back: () => "The plan went back to the Producer.", choose: () => "Kept. The others were put away." };
+    plan_back: () => "The plan went back to the Producer.", choose: () => "Kept. The others were put away.",
+    export: () => "Rendering the final mix. It comes back here when it is done.", more: () => "Your notes went to the Producer.",
+    later: () => "Not exported.", ok: () => "Cleared." };
+
+  // ---- the end of the job: export the final mix, then its files and numbers ---------------------------------------
+  function finalWork(body, a) {
+    const lines = String(a.detail || "").split(/\n+/).filter(Boolean);
+    const files = a.files || [], heard = files.filter((f) => /\.(wav|flac|ogg|mp3)$/i.test(f));
+    const name = (f) => f.split(/[\\/]/).pop();
+    body.innerHTML = `${a.stage === "export" ? `<div class="opts hear"><span class="ab"><button class="key" data-ab="session" title="Render and play the song as it is now">\u25b6 SONG AS IT IS</button></span>
+        <button class="key" data-k="deskSong" title="See the song as it is on the Desk">OPEN ON DESK</button></div>` : ""}
+      ${files.length ? `<ul class="nyFiles">${files.map((f) => `<li>${heard.includes(f) ? `<button class="key" data-play="${esc(f)}" title="Play it">\u25b6</button>` : `<span class="nyFileGap"></span>`}
+          <b>${esc(name(f))}</b><code title="${esc(f)}">${esc(f)}</code>
+          <button class="mini" data-copy="${esc(f)}" title="Copy the full path">COPY PATH</button>
+          <button class="mini" data-reveal="${esc(f)}" title="Show it in its folder">SHOW IN FOLDER</button></li>`).join("")}</ul>` : ""}
+      ${a.report ? `<div class="opts"><button class="key" data-report="${esc(a.report)}" title="Its numbers, what is still open, and what made it">READ ${esc(a.report)}</button></div>` : ""}
+      <div class="nyFinal">${lines.filter((l) => !/^(File|Folder): /.test(l) || !files.length).map((l) => `<p>${esc(l)}</p>`).join("")}</div>`;
+    const ds = body.querySelector('[data-k="deskSong"]'); if (ds) ds.onclick = () => deskAt(null);
+    body.querySelectorAll("[data-play]").forEach((b) => b.onclick = async () => {
+      if (b.classList.contains("playing")) { N.hear.pause(); b.classList.remove("playing"); return; }
+      hush(); N.hear.src = "/api/audio?file=" + encodeURIComponent(b.dataset.play) + "&t=" + Date.now();
+      try { await N.hear.play(); body.querySelectorAll(".playing").forEach((x) => x.classList.remove("playing")); b.classList.add("playing"); N.hear.onended = () => b.classList.remove("playing"); }
+      catch (e) { toast(e.message); }
+    });
+    body.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => toast("Path copied.", true), () => toast(b.dataset.copy, true)));
+    body.querySelectorAll("[data-reveal]").forEach((b) => b.onclick = () => api("reveal", { file: b.dataset.reveal }, null).catch((e) => toast(e.message)));
+  }
+
+  // ---- what a take changes, each line with a key to hear it there and one to open it there on the Desk ----------
+  const firstBar = (what) => { const m = /\bbars? (\d+)/.exec(what || ""); return m ? +m[1] : null; };
+  // from a bar before the change, so you hear it come in (the A/B keys then switch at that place)
+  function hearAt(take, bar) { N.hear.pause(); audition(take, bar ? beatToSec(Math.max(0, bar - 2) * bpb()) : 0); }
+  async function deskAt(take, bar, where) {
+    hush(); N.hear.pause(); Sheet.close(true); await openTake(take || null);
+    if (!S.doc) return;
+    const t = where && S.doc.tracks.find((x) => x.name === where), b = bar ? (bar - 1) * bpb() : null;
+    if (t) { pickTrack(t.id); revealLane(t.id); }
+    if (b != null) { setPlayhead(b); lanesWrap.scrollLeft = Math.max(0, b * S.zoom - 120); drawArrangement(); }
+    // a part's notes: its clip at that bar in the piano roll, scrolled to the bar
+    const c = t && b != null && t.kind !== "audio" && (t.clips.find((x) => x.start <= b && b < x.start + x.length)
+      || t.clips.slice().sort((x, y) => Math.abs(x.start - b) - Math.abs(y.start - b))[0]);
+    if (c) { S.sel.clip = c.id; S.sel.notes.clear(); focusRoll(); rollWrap.scrollLeft = Math.max(0, (b - c.start - bpb()) * S.rollZoom); drawRoll(); }
+  }
+  function changeRows(ul, take, changes, after = "") {
+    ul.innerHTML = changes.map((c, i) => {
+      const bar = firstBar(c.what), TK = take.toUpperCase();
+      return `<li class="${c.cls || ""}" data-i="${i}"><span class="nyGo">
+          <button class="mini" data-k="hearAt" title="Hear ${esc(TK)} from just before ${bar ? `bar ${bar}` : "the top"}">▶ ${bar ? `BAR ${bar}` : "TOP"}</button>
+          <button class="mini" data-k="deskAt" title="Open ${esc(TK)} on the Desk${bar ? ` at bar ${bar}` : ""}${c.where ? `, on ${esc(c.where)}` : ""}">DESK</button></span>
+        <b>${esc(c.where)}</b> ${esc(c.what)}</li>`;
+    }).join("") + after || "<li>No changes.</li>";
+    ul.querySelectorAll("li[data-i]").forEach((li) => {
+      const c = changes[+li.dataset.i], bar = firstBar(c.what);
+      li.querySelector('[data-k="hearAt"]').onclick = () => hearAt(take, bar);
+      li.querySelector('[data-k="deskAt"]').onclick = () => deskAt(take, bar, c.where);
+    });
+  }
+  // where the Desk opens a take: on its first change that names bars
+  const firstChange = (d) => { const c = (d && d.changes || []).find((x) => firstBar(x.what)) || (d && d.changes || [])[0]; return c ? [firstBar(c.what), c.where] : [null, null]; };
 
   // ---- a take: its work as its seat sees it, A/B, and room to change it ------------------------------------------
   function takeWork(body, a) {
@@ -161,17 +227,20 @@ const TTNeeds = (() => {
     body.innerHTML = `${p ? `<div class="nyVerdict v-${esc(p.decision)}"><span class="legend">THE PRODUCER SAYS</span>
         <b>${esc({ accept: "ACCEPT", return: "SEND IT BACK", discard: "DISCARD" }[p.decision] || p.decision)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>` : ""}
       ${tk.summary ? `<div class="nySum"><span class="legend">${esc(who || "Their")} summary</span><p>${esc(tk.summary)}</p></div>` : ""}
-      <div class="nyBar"><span class="legend">HEAR IT</span>${abKeys(a.take)}<span class="spacer"></span>
+      <div class="nyBar"><span class="legend">HEAR IT</span>${abKeys(a.take)}
+        <button class="key" data-k="desk" title="Open ${esc(TK)} on the Desk, at its first change">OPEN ON DESK</button><span class="spacer"></span>
         <span class="vfd small nySrc">${esc(TK)} · ${tk.returns ? `CAME BACK ${tk.returns}× · ` : ""}<span class="amb nyN">…</span></span></div>
+      <div class="nyWhat"><span class="legend">WHAT ${esc(TK)} CHANGES · ▶ PLAYS IT FROM JUST BEFORE THERE · DESK OPENS IT THERE</span>
+        <ul class="changes nyChg"><li>reading…</li></ul></div>
       ${who ? `<div class="nyHands"><span class="legend">OR GO HANDS-ON</span>
         <button class="nyHand" data-k="desk"><b>EDIT ${esc(theirs.toUpperCase())} TAKE</b><span>Open ${esc(TK)} on the Desk and change what they made: notes, instruments, the mix. Then come back here, or press SIGN OFF on the Desk, to pass it on or accept it.</span></button>
         <button class="nyHand" data-k="mine"><b>${mine ? `CONTINUE YOUR VERSION (${esc(mine.id.toUpperCase())})` : "START FROM THE ORIGINAL"}</b><span>Your own take of the song as it is, without ${esc(theirs)} work. ${esc(TK)} waits here until you hand yours over, then it is put away.</span></button></div>`
         : `<div class="nyHands one"><button class="nyHand" data-k="desk"><b>OPEN ON THE DESK</b><span>See and change ${esc(TK)} in the arrangement, piano roll and mixer, then come back here to answer.</span></button></div>`}
       <div class="nyYours hidden"><span class="legend">WHAT YOU CHANGED IN ${esc(TK)} SINCE IT WAS HANDED IN</span><ul class="changes"></ul></div>
       <div class="legend nyWorkH">${esc(who ? who.toUpperCase() + "'S" : "THE")} WORK IN ${esc(TK)} · WHAT YOU CHANGE HERE GOES INTO THE TAKE</div>
-      <div class="nyWork"><div class="empty">Reading ${esc(a.take)}…</div></div>
-      <details class="nyDiff"><summary>EVERYTHING ${esc(TK)} CHANGES IN THE SONG</summary><ul class="changes"><li>reading…</li></ul></details>`;
-    body.querySelector('[data-k="desk"]').onclick = async () => { hush(); Sheet.close(true); await openTake(a.take); };
+      <div class="nyWork"><div class="empty">Reading ${esc(a.take)}…</div></div>`;
+    let first = [null, null];
+    body.querySelectorAll('[data-k="desk"]').forEach((b) => b.onclick = () => deskAt(a.take, ...first));
     const mk = body.querySelector('[data-k="mine"]');
     if (mk) mk.onclick = async () => {
       mk.disabled = true;
@@ -190,10 +259,11 @@ const TTNeeds = (() => {
     }).catch(() => {});
     (N.reDiff = () => yours() && api("take_diff", { take: a.take }, null).then((d) => {
       if (!document.contains(body)) return;
-      const ul = body.querySelector(".nyDiff ul"), out = new Set((d.outside_seat || []).map((x) => x.split(":")[0]));
-      ul.innerHTML = d.changes.map((c) => `<li class="${out.has(c.where) ? "out" : ""}"><b>${esc(c.where)}</b> ${esc(c.what)}</li>`).join("") || "<li>No changes.</li>";
+      const ul = body.querySelector(".nyChg"), out = new Set((d.outside_seat || []).map((x) => x.split(":")[0]));
       const conf = (d.session_moved && d.session_moved.conflicts) || [];
-      if (conf.length) ul.insertAdjacentHTML("beforeend", conf.map((c) => `<li class="conf">conflict · ${esc(c.where)}: ${esc(c.why || "")}</li>`).join(""));
+      first = firstChange(d);
+      changeRows(ul, a.take, d.changes.map((c) => ({ ...c, cls: out.has(c.where) ? "out" : "" })),
+        conf.map((c) => `<li class="conf">conflict · ${esc(c.where)}: ${esc(c.why || "")}</li>`).join(""));
       body.querySelector(".nyN").textContent = `${d.changes.length} CHANGE${d.changes.length === 1 ? "" : "S"}${conf.length ? ` · ${conf.length} CLASH` : ""}`;
     }).catch(() => {}))();
   }
@@ -321,15 +391,21 @@ const TTNeeds = (() => {
         const tk = takeOf(id) || {}, o = a.options.find((x) => x.take === id);
         return `<div class="nyOpt" data-take="${esc(id)}"><div class="legend">OPTION ${letter(i)} · ${esc(id.toUpperCase())}</div>
           <h4>${esc((tk.name || id).replace(/^option [a-z]:\s*/i, ""))}</h4>${tk.summary ? `<p>${esc(tk.summary)}</p>` : ""}
-          <div class="row"><span class="ab"><button class="key" data-ab="${esc(id)}">▶ PLAY ${letter(i)}</button></span><span class="spacer"></span>
+          <div class="row"><span class="ab"><button class="key" data-ab="${esc(id)}">▶ PLAY ${letter(i)}</button></span>
+            <button class="key" data-desk-opt="${esc(id)}" title="Open ${esc(id.toUpperCase())} on the Desk, at its first change">DESK</button><span class="spacer"></span>
             ${o ? `<button class="key go" data-use="${esc(o.id)}">KEEP ${letter(i)}</button>` : ""}</div>
           <ul class="changes"><li>reading…</li></ul></div>`;
       }).join("")}</div>`;
     for (const id of ids) {
-      const show = (d) => { const ul = body.querySelector(`.nyOpt[data-take="${CSS.escape(id)}"] ul`); if (ul) ul.innerHTML = d.changes.map((c) => `<li><b>${esc(c.where)}</b> ${esc(c.what)}</li>`).join("") || "<li>No changes.</li>"; };
+      const show = (d) => { const ul = body.querySelector(`.nyOpt[data-take="${CSS.escape(id)}"] ul`); if (ul) changeRows(ul, id, d.changes); };
       if (N.diffs[id]) show(N.diffs[id]);
       else api("take_diff", { take: id }, null).then((d) => { N.diffs[id] = d; if (document.contains(body)) show(d); }).catch(() => {});
     }
+    body.querySelectorAll("[data-desk-opt]").forEach((b) => b.onclick = async () => {
+      const id = b.dataset.deskOpt;
+      try { N.diffs[id] = N.diffs[id] || await api("take_diff", { take: id }, null); } catch { /* open it at the top */ }
+      deskAt(id, ...firstChange(N.diffs[id]));
+    });
     body.querySelectorAll("[data-use]").forEach((b) => b.onclick = () => answer(a, a.options.find((o) => o.id === b.dataset.use), N.el.querySelector(".nyAns")));
   }
 

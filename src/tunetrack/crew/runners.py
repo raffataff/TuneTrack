@@ -423,10 +423,13 @@ class ClaudeNormaliser(_Normaliser):
         super().__init__(mcp_names)
         self.tools: dict[str, str] = {}
         self.errored = False
+        self.billing = "plan"  # a plan sign-in spends plan usage, not dollars; an API key is billed per token
 
     def feed(self, o: dict) -> list[dict]:
         t = o.get("type")
         ev = self._session(o.get("session_id"))
+        if t == "system" and o.get("subtype") == "init" and "apiKeySource" in o:
+            self.billing = "plan" if o.get("apiKeySource") in (None, "none") else "api"
         msg = o.get("message") if isinstance(o.get("message"), dict) else {}
         content = msg.get("content") if isinstance(msg.get("content"), list) else []
         if t == "assistant":
@@ -454,10 +457,10 @@ class ClaudeNormaliser(_Normaliser):
             self.ok = not o.get("is_error") and o.get("subtype", "success") == "success"
             u = o.get("usage") if isinstance(o.get("usage"), dict) else {}
             cached = _int(u.get("cache_read_input_tokens")) + _int(u.get("cache_creation_input_tokens"))
-            cost = o.get("total_cost_usd")
+            cost = o.get("total_cost_usd")  # what the run would cost at API rates: a real cost only on an API key
             ev.append({"type": "usage", "input_tokens": _int(u.get("input_tokens")) + cached,
-                       "output_tokens": _int(u.get("output_tokens")), "cached_tokens": cached,
-                       "cost_usd": float(cost) if isinstance(cost, (int, float)) else None})
+                       "output_tokens": _int(u.get("output_tokens")), "cached_tokens": cached, "billing": self.billing,
+                       "cost_usd": float(cost) if isinstance(cost, (int, float)) and self.billing == "api" else None})
             if not self.ok and not self.errored:
                 ev.append({"type": "error", "message": self.result or str(o.get("subtype") or "error")})
         return ev
@@ -474,7 +477,7 @@ class CodexNormaliser(_Normaliser):
                 self.ok = True
             return [{"type": "usage", "input_tokens": _int(u.get("input_tokens")),
                      "output_tokens": _int(u.get("output_tokens")), "cached_tokens": _int(u.get("cached_input_tokens")),
-                     "cost_usd": None}]
+                     "billing": "plan", "cost_usd": None}]
         if t in ("turn.failed", "error"):
             self.ok = False
             err = o.get("error")
@@ -565,7 +568,7 @@ class KiloNormaliser(_Normaliser):
 
     def finish(self) -> list[dict]:
         self.result = "\n\n".join(self.texts)
-        return [{"type": "usage", **self.usage}] if self.steps else []
+        return [{"type": "usage", **self.usage, "billing": "api"}] if self.steps else []
 
 
 class AgyNormaliser(_Normaliser):
@@ -604,7 +607,7 @@ class AgyNormaliser(_Normaliser):
             cached = _int(u.get("cache_read_tokens"))
             ev.append({"type": "usage", "input_tokens": _int(u.get("input_tokens")) + cached,
                        "output_tokens": _int(u.get("output_tokens")) + _int(u.get("thinking_tokens")),
-                       "cached_tokens": cached, "cost_usd": None})
+                       "cached_tokens": cached, "billing": "plan", "cost_usd": None})
             if not self.ok:
                 ev.append({"type": "error", "message": str(r.get("error") or r.get("status") or "error")})
             return ev

@@ -37,6 +37,7 @@ QUIET_AFTER = 600.0  # seconds without an event before a run is shown as quiet (
 # An agent that ended because its model has no usage left (a free tier's daily limit, a rate limit, no credit).
 # Every seat on that model will fail the same way, so it is one thing to tell the user, not one per seat.
 _QUOTA = re.compile(r"usage limit|rate.?limit|too many requests|quota|\b429\b|out of credit|insufficient credit|billing", re.I)
+ASK_EXPORT = True  # a finished crew asks the user to export the final mix (signoff.offer_export); tests turn it off
 _CLOSED = ("done", "cancelled", "failed")  # an audition task in one of these whose take still waits was left undecided
 _RETRY = {"label": "Try again now"}
 _RESEAT = {"label": "Put someone else in this seat\u2026", "do": "seat"}
@@ -121,6 +122,8 @@ class Floor:
         self._final_listen()
         signoff.gather_plans(self.session, set(running), self._plan_changes)
         signoff.away_pass(self.session)
+        if ASK_EXPORT:
+            signoff.offer_export(self.session, set(running))  # nothing left for the crew: the user's call to export
         started, waiting, paused = [], [], []
         st = studio.read(self.session)
         # A task can gain a dependency after its agent started (the Producer accepts a take, which frees the next
@@ -210,6 +213,9 @@ class Floor:
                         self._route_takes()
                         signoff.gather_plans(self.session, set(self.active()), self._plan_changes)
                         if not self._launchable():
+                            # the last run ended after this pass looked: the export question is asked here
+                            if ASK_EXPORT:
+                                signoff.offer_export(self.session, set(self.active()))
                             break
                     self._stopping.wait(poll)
             except KeyboardInterrupt:
@@ -547,6 +553,10 @@ class Floor:
                         self.usage[k] += int(ev.get(k) or 0)
                         used[k] += int(ev.get(k) or 0)
                     self.usage["cost_usd"] += float(ev.get("cost_usd") or 0.0)
+                    if ev.get("billing"):
+                        used["billing"] = ev["billing"]
+                    if ev.get("cached_tokens"):
+                        used["cached_tokens"] = used.get("cached_tokens", 0) + int(ev["cached_tokens"])
                     if ev.get("cost_usd") is not None:
                         used["cost_usd"] = used.get("cost_usd", 0.0) + float(ev["cost_usd"])
                 elif kind == "done":

@@ -16,6 +16,12 @@ FORM, BRIEF, NOTES, SOUND, MIX, MASTER, TRACKS = "form", "brief", "notes", "soun
 READ = {"status", "project_info", "notes_read", "score", "analyze", "theory", "knowledge", "plugins_list",
         "patches_list", "synths_list", "sfz_list", "sfz_info", "plugin_params"}
 HEAR = {"render", "listen", "audition"}
+try:  # hear() only when a listening model is set up: a tool that always fails wastes every seat's calls
+    from .hear import ready as _ears_ready
+    if _ears_ready():
+        HEAR = HEAR | {"hear"}
+except Exception:  # noqa: BLE001 - a broken config must not stop the crew
+    pass
 WRITE = {"write", "add_notes", "chords", "pattern", "drums", "cc", "notes_edit", "clip_edit", "arrange", "midi_import"}
 SHAPE = {"project_set", "markers", "harmony"}
 # The picture: PICTURE reads it and decides (Spotting); LOOK is for a seat that only needs to see it.

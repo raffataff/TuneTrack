@@ -7,6 +7,7 @@ import json
 import math
 import struct
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -68,6 +69,11 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
             state = str(sfile) if sfile and sfile.exists() else None
             if meta.get("channel"):  # a slot of a multitimbral plugin (HALion: slot N listens on channel N)
                 extra["channel"] = int(meta["channel"])
+        if dev.state:  # what was set in the plugin's window for this device
+            own = device_state_path(p, dev.state)
+            if not Path(own).exists():
+                raise FileNotFoundError(f"{dev.name}: its saved settings are missing ({dev.state})")
+            state = own
         entry = plugins.resolve(name)
         if instrument and entry["kind"] != "instrument":
             raise ValueError(f"{entry['name']} is an effect, not an instrument")
@@ -76,6 +82,12 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
         return {"type": "vst3", "path": entry["path"], "host": entry["host"], "shell": entry.get("shell"),
                 "state": state, "params": dev.params, "name": entry["name"], **extra}
     raise ValueError(f"Unknown device type {dev.type!r}")
+
+
+def device_state_path(p: Project, rel: str) -> str:
+    """The file a device's own state (Device.state) is kept in, spelt as every spec gives it: the live engine
+    keeps a plugin playing across reloads only while its state file's name stays the same."""
+    return str(Path(p.root) / rel)
 
 
 def offline_backend() -> str:
@@ -202,7 +214,7 @@ def audio_track_input(p: Project, t: Track, n: int) -> np.ndarray:
         f = Path(c.file)
         if not f.is_absolute():
             f = p.root / f
-        if c.bpm or c.pitch:
+        if c.bpm or c.pitch or c.warp:
             start = int(round(tm.sec(c.start) * sr))
             seg = _stretched_clip(p, c, f, tm, sr)
             if seg is None:
@@ -311,21 +323,51 @@ def _rescale(y: np.ndarray, r: float) -> np.ndarray:
     return resample_poly(y, q.numerator, q.denominator, axis=1).astype(np.float32)
 
 
-def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch: float) -> np.ndarray:
+_PIECES: "OrderedDict[tuple, np.ndarray]" = OrderedDict()  # stretched warp pieces, most recent last
+_PIECES_MAX = 2 * 48000 * 240  # samples kept (about 4 stereo minutes)
+_WARP_QUICK = 2.0  # seconds: a warp piece shorter than this skips the rate calibration (its error is under ~6 ms)
+_WARP_XF = 0.001  # seconds: the crossfade into a piece that starts on a hit (short: the stretcher smears a hit a
+_WARP_LEAD = 0.00025  # little back in time, so only the last moment before it may come from that piece) and how
+#                       long before the hit it ends
+
+
+def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch: float,
+                  marked: frozenset | set = frozenset(), ck: str | None = None, head: int = 0,
+                  tail: int = 0) -> np.ndarray:
     """Rubber Band stretch. Each constant-tempo segment is stretched on its own with a constant factor (exact
     timing; a per-sample factor array lags tempo steps by tens of ms) and the pieces crossfade at the seams.
-    Rubber Band's rate error is measured once per factor and pitch and resampled away."""
+    Rubber Band's rate error is measured once per factor and pitch and resampled away.
 
-    def run(x, f):
+    Warp markers (warp.plan): `marked` pieces start at a marker, on a hit; the crossfade into one ends just before
+    the hit so the hit itself is never a blend of two pieces. ck (the source's cache key) keeps each stretched
+    piece in memory, so moving one marker only stretches the pieces either side of it again. head/tail: samples
+    of src before the first piece and after the last one, there only as context (a hit right at the start would
+    otherwise be the first thing the stretcher hears, and comes out softened)."""
+
+    def run(x, f, lo=0, hi=0):
         if abs(f - 1) < 1e-12 and not pitch:
             return x
-        nudge, d = _stretch_cal(sr, f, pitch)
-        y = _rubberband(x, sr, f, pitch + nudge)
-        return _rescale(y, 1 + d) if abs(d) > 1e-5 else y
-    if len(segs) == 1:
-        return run(src, segs[0][1])
+        key = (ck, lo, hi, round(f, 12), pitch) if ck else None
+        if key in _PIECES:
+            _PIECES.move_to_end(key)
+            return _PIECES[key]
+        if ck and x.shape[1] / f < _WARP_QUICK * sr:
+            y = _rubberband(x, sr, f, pitch)
+        else:
+            nudge, d = _stretch_cal(sr, f, pitch)
+            y = _rubberband(x, sr, f, pitch + nudge)
+            y = _rescale(y, 1 + d) if abs(d) > 1e-5 else y
+        if key:
+            _PIECES[key] = y
+            n = sum(v.size for v in _PIECES.values())
+            while n > _PIECES_MAX and len(_PIECES) > 1:
+                n -= _PIECES.popitem(last=False)[1].size
+        return y
+    if len(segs) == 1 and not head and not tail:
+        return run(src, segs[0][1], 0, src.shape[1])
     L = src.shape[1]
-    bounds = [i for i, _ in segs] + [L]
+    segs = [(i + head, f) for i, f in segs]
+    bounds = [i for i, _ in segs] + [L - tail]
     outs = [0.0]
     for k, (i0, f) in enumerate(segs):
         outs.append(outs[-1] + (bounds[k + 1] - i0) / f)
@@ -333,11 +375,19 @@ def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch
     out = np.zeros((2, total), np.float32)
     pad, h = int(_STRETCH_PAD * sr), max(1, int(_STRETCH_XF * sr / 2))
     last = len(segs) - 1
+    # each seam's crossfade: (first output sample, length); one into a hit ends just before it
+    xf = [(0, 0)] + [(int(round(outs[k])) - int(_WARP_LEAD * sr) - int(_WARP_XF * sr), int(_WARP_XF * sr))
+                     if k in marked else (int(round(outs[k])) - h, 2 * h) for k in range(1, len(segs))] + [(total, 0)]
+    prev = None  # (first output sample, samples) of the piece placed last
     for k, (i0, f) in enumerate(segs):
         lo, hi = max(0, i0 - pad), min(L, bounds[k + 1] + pad)
-        y = run(src[:, lo:hi], f)
-        g0 = 0 if k == 0 else max(0, int(round(outs[k])) - h)
-        g1 = total if k == last else min(total, int(round(outs[k + 1])) + h)
+        if k + 1 in marked:  # the next piece starts on a hit: silence after this one, not the hit, or the
+            hi = bounds[k + 1]  # stretcher smears a faint copy of the hit in before it (pre-echo)
+            y = run(np.pad(src[:, lo:hi], ((0, 0), (0, pad))), f, lo, -hi)
+        else:
+            y = run(src[:, lo:hi], f, lo, hi)
+        g0 = 0 if k == 0 else max(0, xf[k][0])
+        g1 = total if k == last else min(total, sum(xf[k + 1]))
         if g1 <= g0:
             continue
         y0 = int(round((i0 - lo) / f - outs[k])) + g0  # index in y of output sample g0
@@ -345,26 +395,47 @@ def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch
         a, b = max(0, y0), min(y.shape[1], y0 + g1 - g0)
         if b > a:
             piece[:, a - y0:b - y0] = y[:, a:b]
-        w = np.ones(g1 - g0, np.float32)
-        m = min(2 * h, g1 - g0)
-        if k > 0:
-            w[:m] = np.linspace(0, 1, 2 * h, dtype=np.float32)[:m]
-        if k < last:
-            w[-m:] = np.linspace(1, 0, 2 * h, dtype=np.float32)[-m:]
-        out[:, g0:g1] += piece * w[None, :]
+        out[:, g0:g1] = piece
+        if prev is not None:
+            e = min(g0 + xf[k][1], g1, prev[0] + prev[1].shape[1])
+            if e > g0:
+                out[:, g0:e] = _xfade(prev[1][:, g0 - prev[0]:e - prev[0]], piece[:, :e - g0], xf[k][1])
+        prev = (g0, piece)
     return out
+
+
+def _xfade(a: np.ndarray, b: np.ndarray, n: int) -> np.ndarray:
+    """a fading into b over n samples (a and b are its first samples). Two stretched pieces of the same sound are
+    only partly in phase, so a plain linear crossfade dips: the gains are raised by how alike the two are, which
+    keeps the level steady (a correlation-compensated crossfade)."""
+    t = np.linspace(0, 1, n, dtype=np.float32)[:a.shape[1]]
+    den = float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+    rho = min(1.0, max(-0.6, float(np.sum(a * b)) / den)) if den > 1e-12 else 1.0
+    g = 1 / np.sqrt(np.maximum((1 - t) ** 2 + t ** 2 + 2 * rho * t * (1 - t), 0.25))
+    return (a * (1 - t) + b * t) * g
 
 
 def _stretch_key(c, f: Path, tm, sr: int) -> str:
     """The cache key of a stretched audio clip (cache/stretch-<key>.wav)."""
     import pedalboard
     span = int(round((tm.sec(c.end) - tm.sec(c.start)) * sr))
-    src_len, segs = _stretch_plan(c, tm, sr)
+    src_len, segs, marked = _plan(c, tm, sr)
     st = f.stat()
-    return hashlib.sha1(json.dumps({"file": str(f.resolve()), "mtime": st.st_mtime_ns, "size": st.st_size,
-                                    "offset": c.offset, "src": src_len, "bpm": c.bpm, "pitch": c.pitch, "sr": sr,
-                                    "segs": segs, "span": span, "pedalboard": pedalboard.__version__, "v": 1},
-                                   sort_keys=True).encode()).hexdigest()[:20]
+    what = {"file": str(f.resolve()), "mtime": st.st_mtime_ns, "size": st.st_size, "offset": c.offset,
+            "src": src_len, "bpm": c.bpm, "pitch": c.pitch, "sr": sr, "segs": segs, "span": span,
+            "pedalboard": pedalboard.__version__, "v": 1}
+    if c.warp:
+        what.update(marked=sorted(marked), ctx=_STRETCH_PAD)
+    return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def _plan(c, tm, sr: int) -> tuple[int, list[tuple[int, float]], set[int]]:
+    """_stretch_plan, or warp.plan for a clip with hit markers: (source samples, pieces, pieces at a marker)."""
+    if c.warp:
+        from . import warp
+        return warp.plan(tm, c, sr)
+    n, segs = _stretch_plan(c, tm, sr)
+    return n, segs, set()
 
 
 def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
@@ -376,7 +447,7 @@ def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
     span = int(round((tm.sec(c.end) - tm.sec(c.start)) * sr))
     if span <= 0:
         return None
-    src_len, segs = _stretch_plan(c, tm, sr)
+    src_len, segs, marked = _plan(c, tm, sr)
     passthrough = not c.pitch and all(abs(x - 1.0) < 1e-12 for _, x in segs)
 
     def fit(y: np.ndarray) -> np.ndarray:
@@ -399,7 +470,15 @@ def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
         src = np.pad(src, ((0, 0), (0, src_len - src.shape[1])))
     if passthrough:
         return fit(src.copy())
-    y = fit(_time_stretch(src, sr, segs, c.pitch))
+    ck, head = None, 0
+    if c.warp:  # context either side, from the file where it has some
+        st, head = f.stat(), int(_STRETCH_PAD * sr)
+        ck = f"{f.resolve()}|{st.st_mtime_ns}|{st.st_size}|{sr}|{a - head}"
+        pre = data[:, max(0, a - head):a]
+        post = data[:, a + src_len:a + src_len + head]
+        src = np.concatenate([np.zeros((2, head - pre.shape[1]), np.float32), pre, src, post,
+                              np.zeros((2, head - post.shape[1]), np.float32)], axis=1)
+    y = fit(_time_stretch(src, sr, segs, c.pitch, marked, ck, head, head))
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(f"{out.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part.wav")
     try:
@@ -941,6 +1020,7 @@ class Renderer:
                         f"(empty plugin slot? capture a patch with a program loaded) or notes out of its range")
             self.pre = pre
             self.master, self.post = self.mix(pre, report)
+            report["warnings"] += over_warnings(self.p, pre, self.post)
         finally:
             self.close()
             report["warnings"][:0] = [f"TRACK MISSING FROM THE MIX: {m}" for m in missing]
@@ -1213,7 +1293,12 @@ class Renderer:
         rep["limiter_max_reduction_db"] = round(gr, 1)
         if gr > 4:
             rep["warnings"].append(f"master limiter reduced up to {gr:.1f} dB: mix is peaky; lower the loudest parts or raise target headroom")
-        rep["mix"] = analysis.audio_report(mix, sr)
+        from . import styles
+        try:
+            style = styles.pick(p.brief)
+        except Exception:  # noqa: BLE001 - a broken style sheet must not stop a render
+            style = None
+        rep["mix"] = analysis.audio_report(mix, sr, style)
         rep["warnings"] += rep["mix"].pop("warnings")
         if loop_pts:
             seam = analysis.loop_seam(mix[:, loop_pts[0]:], sr)
@@ -1222,6 +1307,29 @@ class Renderer:
                 rep["warnings"].append("loop: " + seam["warning"])
         self.final = mix
         return rep
+
+
+OVER_DBFS = 0.0  # where the console's clip lamp lights
+
+
+def over_warnings(p: Project, pre: dict[str, np.ndarray], post: dict[str, np.ndarray]) -> list[str]:
+    """Tracks and buses whose peak goes over 0 dBFS: out of their inserts (before the fader) or after the fader.
+    The offline mix is floating point, so this is rarely audible distortion here, but it is what lights the clip
+    lamp when the session plays live, and a plugin after a hot signal may distort it."""
+    out = []
+    for t in p.tracks:
+        def peak(sig):
+            return 20 * math.log10(max(float(np.abs(sig).max(initial=0)), 1e-10)) if sig is not None else -200.0
+        a, b = peak(pre.get(t.id)), peak(post.get(t.id))
+        what = "bus" if t.kind == "bus" else "track"
+        if a > OVER_DBFS and t.kind != "bus":
+            out.append(f"{what} '{t.name}' peaks at {a:+.1f} dBFS out of its instrument and inserts, before the "
+                       f"fader (the clip lamp lights): lower it there - an insert's output or makeup gain, or a "
+                       f"builtin:gain insert ahead of the plugin that clips - by about {a + 1:.0f} dB; the fader does not help a plugin that clips")
+        elif b > OVER_DBFS:
+            out.append(f"{what} '{t.name}' peaks at {b:+.1f} dBFS after its fader (the clip lamp lights): pull it "
+                       f"down by about {b + 1:.0f} dB" + (" or lower what feeds it" if t.kind == "bus" else ""))
+    return out
 
 
 def engine_threads(engines: int) -> int:

@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> None:
     w.add_argument("--parallel", type=int, default=3, help="agents working at once")
     w.add_argument("--max-runs", type=int, default=100, help="agent runs before the crew stops and asks you")
     w.add_argument("--refresh", action="store_true", help="detect: rescan instead of using the cached result")
-    t = sub.add_parser("takes", help="`takes clean`: delete the folders of takes that are over (accepted or closed); "
+    t = sub.add_parser("takes", help="`takes clean`: clear out takes that are over (accepted or closed), keeping each one's take.json record; "
                                      "lists them unless --yes is given")
     t.add_argument("action", choices=["clean"])
     t.add_argument("--project")

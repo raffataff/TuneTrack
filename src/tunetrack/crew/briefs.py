@@ -136,6 +136,21 @@ _DONE = ("When the task is finished, end your turn with its outcome in one or tw
          "result=why).)")
 
 
+# Only when a listening model is set up (roles.HEAR): hear() answers the questions measuring cannot, at a price per
+# call, so each seat is told the one moment it pays off.
+EARS = {
+    "*": "hear() is a listening model: once, when your part is in, ask whether it does its job in the brief "
+         "(start/end round your bars). Measurements stay the facts; its problems with times are leads to check.",
+    "producer": "hear() is a listening model. In an audition: after listen(), hear(question, compare=[\"session\"]) "
+                "for a take that changes the music's feel, and votes=2 before you return one on taste. At the "
+                "final listen: hear() the whole cue against the brief, and treat generic_risk 7+ as a gap to close.",
+    "mix": "hear() is a listening model: one call at the end of your passes, \"what gets in the listener's way?\". "
+           "It hears no stereo and nothing above 8 kHz: those stay listen()'s.",
+    "review": "hear() is a listening model: ask it the brief's questions (mood, use, generic risk) once for the "
+              "whole cue; a problem it times goes in your report only if you can point at the bars and tracks.",
+}
+
+
 def system(seat: str, in_take: bool, notes: str = "", style: str | None = None) -> str:
     """What a launched agent is told for its whole run. style: the session's genre style sheet (styles.pick); its
     section for this seat follows the craft text."""
@@ -154,6 +169,8 @@ def system(seat: str, in_take: bool, notes: str = "", style: str | None = None) 
                  "line instead), or message the Producer when it is a question of direction. One line for what "
                  "works; no section per topic. Measurements are evidence, not a verdict: end with whether the "
                  "music does what the brief asks, in two lines.\n")
+    if "hear" in r.tools:
+        text += "\n" + EARS.get(seat, EARS["*"]) + "\n"
     if notes and notes.strip():
         text += f"\nStanding instructions for this seat from the user:\n{notes.strip()}\n"
     if craft(seat):

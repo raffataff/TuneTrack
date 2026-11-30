@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-reference-destroyed",
+ "name": "Reference Destroyed",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "reference"
+ ],
+ "description": "MODO DRUM kit 'Reference Destroyed' (Reference drums), GM mapping.",
+ "state": "modo-drum-natural-reference-destroyed.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Reference Destroyed.mdrp",
+ "created": "2026-11-30 15:22",
+ "role": "drums"
+}

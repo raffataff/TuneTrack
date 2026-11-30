@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-reference-rock",
+ "name": "Reference Rock",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "reference"
+ ],
+ "description": "MODO DRUM kit 'Reference Rock' (Reference drums), GM mapping.",
+ "state": "modo-drum-natural-reference-rock.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Reference Rock.mdrp",
+ "created": "2026-11-30 15:23",
+ "role": "drums"
+}

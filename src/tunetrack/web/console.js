@@ -3,8 +3,9 @@
 // bench in the Studio (what the seat's take moved, next to where it was). It draws what seat_bench("mix") answers
 // and every control edits through the API, one undo step per gesture.
 // Controls: drag a fader or the pan knob (relative: a stray click moves nothing; Shift is fine), double-click to
-// reset, click a readout to type a value, arrow keys nudge. Click an insert for its settings, its lamp switches it
-// in or out, x removes it. While LIVE plays, each strip's stereo meter shows the engine's peaks with a peak hold and
+// reset, click a readout to type a value, arrow keys nudge. Click a strip to pick it (Ctrl adds, Shift picks a run,
+// Escape lets go); Alt on a picked strip's fader, pan, M or S moves every picked strip with it (one undo step per
+// strip). Click an insert for its settings, its lamp switches it in or out, x removes it. While LIVE plays, each strip's stereo meter shows the engine's peaks with a peak hold and
 // a clip lamp (click it to clear); otherwise the last render's level and peak.
 "use strict";
 const TTConsole = (() => {
@@ -26,11 +27,26 @@ const TTConsole = (() => {
     const dp = k.step >= 1 ? 0 : k.step >= 0.1 ? 1 : k.step >= 0.01 ? 2 : 4;
     return `${(+v).toFixed(dp)}${k.unit ? (k.unit === ":1" ? ":1" : " " + k.unit) : ""}`;
   };
-  const PLUGIN_PARAMS = new Map();  // device -> promise of plugin_params: a plugin loads once per page, then its list is filtered here
-  const pluginParams = (dev) => {
-    if (!PLUGIN_PARAMS.has(dev)) PLUGIN_PARAMS.set(dev, api("plugin_params", { device: dev, limit: 5000 }).catch((e) => { PLUGIN_PARAMS.delete(dev); throw e; }));
-    return PLUGIN_PARAMS.get(dev);
+  // A plugin effect's settings as that effect has them (its saved state and settings, or the live engine's instance
+  // with whatever was turned in its window), read once per revision of the project and per window edit.
+  const FXP = new Map(), FXLAST = new Map();
+  const fxParams = (take, ch, k, key, fresh = false) => {
+    if (fresh) FXP.delete(key);
+    if (!FXP.has(key)) {
+      if (FXP.size > 40) FXP.clear();
+      FXP.set(key, api("fx_params", { track: ch, slot: k, take }).then((r) => { FXLAST.set(`${take}|${ch}:${k}`, r); return r; })
+        .catch((e) => { FXP.delete(key); throw e; }));
+    }
+    return FXP.get(key);
   };
+  // the open plugin effect, read again when its window is used (the engine counts its edits: live state `edits`)
+  const FXLIVE = { at: null, gen: null, refill: null, tm: 0 };
+  if (typeof liveES !== "undefined") liveES.addEventListener("message", () => {
+    const L = FXLIVE; if (!L.refill) return;
+    const g = (((typeof S !== "undefined" && S.eng.st) || {}).edits || {})[L.at];
+    if (g == null || g === L.gen) return;
+    L.gen = g; clearTimeout(L.tm); L.tm = setTimeout(() => L.refill && L.refill(), 250);
+  });
 
   // the pan knob: a 270 degree sweep, the lit arc from the centre to where it points
   const pt = (deg, r) => { const t = deg * Math.PI / 180; return `${(18 + r * Math.sin(t)).toFixed(2)} ${(18 - r * Math.cos(t)).toFixed(2)}`; };
@@ -84,6 +100,7 @@ const TTConsole = (() => {
   function render(box, d, B, host) {
     const r = d.render, was = (t, k) => t.was && k in t.was, on = host.take || null, hide = host.hide || {};
     const tracks = d.tracks.map((t, i) => ({ t, i })), buses = d.tracks.filter((t) => t.kind === "bus");
+    const hushed = window.soloSilenced ? window.soloSilenced(d.tracks) : new Set();  // silent while another track is soloed
     // what feeds a bus: the strips sending to it or routed into it
     const feeds = (b) => { const n = d.tracks.filter((x) => x.id !== b.id && ((x.output_id || x.output) === b.id || x.sends.some((s) => (s.id || s.to) === b.id || s.to === b.name))).length; return n ? `${n} strip${n === 1 ? "" : "s"}` : "nothing yet"; };
     // the insert and send sections are as tall on every strip, so the faders line up across the console
@@ -95,7 +112,7 @@ const TTConsole = (() => {
     const inserts = (list, fresh, chId) => list.map((f, k) => `<span class="slotRow ${f.bypass ? "byp" : ""}">
         <button class="pw" data-byp="${k}" aria-pressed="${!f.bypass}" title="${f.bypass ? "Bypassed: click to switch it in" : "In: click to bypass it"}"></button><button class="slot ${fresh && fresh(f) ? "new" : ""} ${isOpen(chId, k) ? "open" : ""}" data-fx="${k}" aria-expanded="${isOpen(chId, k)}" title="${esc(f.label)}${f.bypass ? " (bypassed)" : ""}${f.auto ? `. Automated: ${esc(f.auto.join(", "))}` : ""}. Click for its settings.">${esc(f.label)}${f.auto ? "<i>~</i>" : ""}</button>${rmKey("data-fxrm", k, esc(f.label))}</span>`).join("");
     const fader = (name, db, ghost, lo) => `<div class="scale" aria-hidden="true">${SCALE.map((v) => `<span style="bottom:${faderPos(v)}%">${v > 0 ? "+" + v : v}</span>`).join("")}</div>
-      <div class="slotway" data-lo="${lo}" title="Drag to set the level (Shift: fine), double-click for 0 dB.">${SCALE.map((v) => `<b style="bottom:${faderPos(v)}%"></b>`).join("")}${ghost != null ? `<i class="cap ghost" style="bottom:${faderPos(ghost)}%"></i>` : ""}<i class="cap now" role="slider" tabindex="0" aria-label="${esc(name)} level" aria-valuemin="${lo}" aria-valuemax="12" aria-valuenow="${+db || 0}" style="bottom:${faderPos(db)}%"></i></div>`;
+      <div class="slotway" data-lo="${lo}" title="Drag to set the level (Shift: fine; Alt: every picked strip with it), double-click for 0 dB.">${SCALE.map((v) => `<b style="bottom:${faderPos(v)}%"></b>`).join("")}${ghost != null ? `<i class="cap ghost" style="bottom:${faderPos(ghost)}%"></i>` : ""}<i class="cap now" role="slider" tabindex="0" aria-label="${esc(name)} level" aria-valuemin="${lo}" aria-valuemax="12" aria-valuenow="${+db || 0}" style="bottom:${faderPos(db)}%"></i></div>`;
     const meter = (id, lv) => `<div class="mtr" data-m="${esc(id)}" data-rms="${lv && lv.rms_dbfs != null ? faderPos(lv.rms_dbfs) : 0}" data-pk="${lv && lv.peak_dbfs != null ? faderPos(lv.peak_dbfs) : 0}" title="${lv ? `Last render: peak ${lv.peak_dbfs} dBFS, rms ${lv.rms_dbfs} dBFS. ` : ""}While LIVE plays: the live peak. The lamp lights at 0 dBFS: click it to clear.">
         <button class="clip" data-clip tabindex="-1" aria-label="Clip lamp"></button><div class="mb"><i></i><u></u></div><div class="mb"><i></i><u></u></div></div>`;
     const strip = ({ t, i }) => {
@@ -111,18 +128,18 @@ const TTConsole = (() => {
       const oldFx = new Set(((w.fx || t.fx).map((f) => f.label)));
       const free = buses.filter((b) => b.id !== t.id && !sendsTo(t, b)), isBus = t.kind === "bus";
       const inst = t.instrument ? String(t.instrument).replace(/^(synth|vst3|patch|sfz):/, "").split(/[\\/]/).pop().replace(/\.sfz$/i, "") : isBus ? (t.fx[0] ? t.fx[0].label : "shared effects") : t.kind;
-      return `<div class="ch ${isBus ? "bus" : ""} ${moved.length ? "moved" : ""} ${t.mute ? "muted" : ""} ${host.selected === t.id ? "sel" : ""}" style="--c:${trackColor(t, i)}" data-ch="${esc(t.id)}">
+      return `<div class="ch ${isBus ? "bus" : ""} ${moved.length ? "moved" : ""} ${t.mute || hushed.has(t.id) ? "muted" : ""} ${host.isSel && host.isSel(t.id) ? "sel" : ""}" style="--c:${trackColor(t, i)}" data-ch="${esc(t.id)}"${hushed.has(t.id) && !t.mute ? ' title="Silent: another track is soloed"' : ""}>
         <div class="chTop"><span class="kind">${KIND[t.kind] || ""}${t.automation.length ? ` <b class="au" title="Automated: ${esc(t.automation.join(", "))}">AUTO</b>` : ""}</span><span class="inst" title="${esc(inst)}">${esc(inst)}</span></div>
         ${host.compact ? `<button class="sum" data-tomix title="Open this strip in the MIX room">${t.fx.length} FX${isBus ? "" : ` · ${t.sends.length} SND`}${t.output !== "master" ? ` · → ${esc(t.output)}` : ""}</button>` : `
         <div class="sec ins ${hide.ins ? "hidden" : ""}"><div class="secH">INSERTS</div><div class="slots">${inserts(t.fx, (f) => was(t, "fx") && !oldFx.has(f.label), t.id)}<button class="slot add" data-add="fx" title="Add an effect to the end of this chain">+</button></div></div>
         ${isBus ? `<div class="sec snd ${hide.snd ? "hidden" : ""}"><div class="secH">SENDS</div><div class="slots"><span class="none">fed by ${feeds(t)}</span></div></div>` : `<div class="sec snd ${hide.snd ? "hidden" : ""}"><div class="secH">SENDS</div><div class="slots">${t.sends.map((x, k) => `<span class="slotRow"><button class="slot send" data-send="${k}" title="Send to ${esc(x.to)} at ${dbName(x.db)} dB. Click to type a level."><span>${esc(x.to)}</span><b>${dbName(x.db)}</b><i style="width:${faderPos(x.db)}%"></i></button>${rmKey("data-sendrm", k, `the send to ${esc(x.to)}`)}</span>`).join("")}<button class="slot add" data-add="send" ${free.length ? "" : "disabled"} title="${free.length ? "Send to a bus" : buses.length ? "Already sends to every bus" : "No buses yet: add one on the Desk"}">+</button></div></div>`}
         <div class="sec io ${hide.io ? "hidden" : ""}"><button class="slot out" data-add="out" title="Output: ${esc(t.output)}. Click to route it."><span>→</span>${esc(t.output === "master" ? "Master" : t.output)}</button></div>`}
-        <div class="pan" role="slider" tabindex="0" aria-label="${esc(t.name)} pan" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="${t.pan}" title="Pan ${panName(t.pan)}. Drag up or right to move it (Shift: fine), double-click to centre.">${knobSvg(t.pan, was(t, "pan") ? w.pan : null)}<span class="pv">${panName(t.pan)}</span></div>
+        <div class="pan" role="slider" tabindex="0" aria-label="${esc(t.name)} pan" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="${t.pan}" title="Pan ${panName(t.pan)}. Drag up or right to move it (Shift: fine; Alt: every picked strip with it), double-click to centre.">${knobSvg(t.pan, was(t, "pan") ? w.pan : null)}<span class="pv">${panName(t.pan)}</span></div>
         <div class="fad">${fader(t.name, t.volume_db, was(t, "volume_db") ? w.volume_db : null, -60)}${meter(t.id, t.level)}</div>
         <div class="reads"><button class="db" title="Fader level. Click to type a level in dB">${dbName(t.volume_db)}</button><span class="pk" title="Peak">${t.level && t.level.peak_dbfs != null ? dbName(t.level.peak_dbfs) : "−∞"}</span></div>
-        <div class="ms"><button class="m ${t.mute ? "on" : ""}" aria-pressed="${!!t.mute}" title="Mute">M</button><button class="s ${t.solo ? "on" : ""}" aria-pressed="${!!t.solo}" title="Solo">S</button></div>
+        <div class="ms"><button class="m ${t.mute ? "on" : ""}" aria-pressed="${!!t.mute}" title="Mute (Alt: every picked strip)">M</button><button class="s ${t.solo ? "on" : ""}" aria-pressed="${!!t.solo}" title="Solo (Alt: every picked strip)">S</button></div>
         ${moved.length ? `<div class="was" title="${esc(moved.join(" · "))}">${esc(moved[0])}${moved.length > 1 ? ` +${moved.length - 1}` : ""}</div>` : ""}
-        <div class="plate" title="${esc(t.name)} · ${esc(inst)}${host.select ? ". Click to select it on the Desk" : ""}">${esc(t.name)}</div></div>`;
+        <div class="plate" title="${esc(t.name)} · ${esc(inst)}${host.select ? ". Click to pick it (Ctrl adds, Shift picks a run), drag to move it" : ""}">${esc(t.name)}</div></div>`;
     };
     const m = d.master, mw = m.was || {}, bands = r ? Object.entries(r.bands_pct) : [], top = Math.max(1, ...bands.map((b) => b[1]));
     const masterStrip = () => `<div class="ch master ${m.was ? "moved" : ""}" data-ch="master" style="--c:var(--amber)">
@@ -164,10 +181,14 @@ const TTConsole = (() => {
     };
     const cls = ["console", host.compact ? "compact" : "", host.narrow ? "narrow" : "", host.fill ? "fill" : ""].join(" ");
     const plain = tracks.filter((x) => x.t.kind !== "bus"), busStrips = tracks.filter((x) => x.t.kind === "bus");
+    // a redraw keeps where the strips and the open effect's settings were scrolled to
+    const was0 = box.querySelector(".chs"), keepX = was0 ? was0.scrollLeft : 0, fxb0 = box.querySelector(".fxBody"), keepFx = fxb0 ? fxb0.scrollTop : 0;
     box.innerHTML = `<div class="conWrap ${host.fill ? "fill" : ""} ${opened && !host.compact ? "withFx" : ""}"><div class="${cls}" style="--insRows:${insRows};--sndRows:${sndRows}">
         <div class="chs">${plain.length ? plain.map(strip).join("") : `<div class="empty">No tracks to mix yet.</div>`}${busStrips.length ? `<div class="grpSep" aria-hidden="true"><span>BUSES</span></div>${busStrips.map(strip).join("")}` : ""}</div>
         <div class="mst">${masterStrip()}</div></div>${fxPanel()}</div>
       ${r && r.warnings.length && !host.compact && !host.fill ? `<ul class="changes">${r.warnings.slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`;
+    const chsEl = box.querySelector(".chs"); if (chsEl) chsEl.scrollLeft = keepX;
+    const fxbEl = box.querySelector(".fxBody"); if (fxbEl && opened && fxb0) fxbEl.scrollTop = keepFx;
 
     // One edit, sent to what the console shows. It is not redrawn under a control in use (B.hold counts the drags,
     // key runs and edits in flight); the answer is, so the strip shows what was stored and where it was.
@@ -198,6 +219,14 @@ const TTConsole = (() => {
       inp.onblur = () => end(true);
       el.replaceWith(inp); inp.select();
     };
+    // The same for a value in a plugin's own words ("-1 dB", "On"): the text as typed.
+    const typeText = (el, value, label, onText) => {
+      const inp = mk(`<input class="db" type="text" value="${esc(value)}" aria-label="${esc(label)}">`); let done = false;
+      const end = (keep) => { if (done) return; done = true; const x = inp.value.trim(); inp.replaceWith(el); if (keep && x && x !== value) onText(x); };
+      inp.onkeydown = (e) => { if (e.key === "Enter") end(true); else if (e.key === "Escape") end(false); };
+      inp.onblur = () => end(true);
+      el.replaceWith(inp); inp.select();
+    };
     // An effect leaving the chain: the open panel follows its effect, or closes with it.
     const fxGone = (chId, k) => {
       const o = B.fxOpen; if (!o || o.ch !== chId) return;
@@ -222,6 +251,7 @@ const TTConsole = (() => {
       clearTimeout(B.fxTm); B.fxTm = setTimeout(fxFire, flush ? 0 : 350);
     };
     const P = box.querySelector(".fxPanel");
+    if (!host.compact) FXLIVE.refill = null;  // set again below while a plugin's settings are open here
     const focusKnob = () => {
       const k = B.focus.slice(4), el = P && P.querySelector(`[data-k="${CSS.escape(k)}"]`);
       if (el) { B.focus = null; el.focus({ preventScroll: true }); }
@@ -251,37 +281,127 @@ const TTConsole = (() => {
           wireKnob(row.closest(".fxk"), k.name, (x) => knobAt(k, x), (v) => Math.max(0, Math.min(1, knobPos(k, v))), (v) => knobName(k, v), k.default);
         }
       } else if (f.type === "vst3") {
-        const list = pq(".fxks"), q = pq(".fxq"), auto = new Set(f.auto || []), SHOW = 60;
+        // Each setting reads as the plugin shows it ("-0.1 dB"); the slider is its travel, typing takes the plugin's own
+        // units. On LIVE the values come from the playing instance, so what is turned in the plugin's window shows here.
+        const list = pq(".fxks"), q = pq(".fxq"), auto = new Set(f.auto || []), SHOW = 60, at = `${o.ch}:${o.k}`;
+        const live = () => liveMode() && !!S.eng.st && !!S.eng.st.on;
+        const gen = () => (((S.eng.st || {}).edits) || {})[at] ?? "-";
+        const keyNow = () => `${on}|${at}|${f.label}|${d.source.rev}|${live() ? "L" + gen() : "W"}`;
+        const ask = (fresh) => fxParams(on, o.ch, o.k, keyNow(), fresh);
+        // the text with the plugin's unit, which a VST3 gives apart ("-1.0" and "dB")
+        const units = new Map(), shown = (name, text) => { const u = units.get(name); return u && text && !String(text).toLowerCase().endsWith(u.toLowerCase()) ? `${text} ${u}` : String(text ?? ""); };
+        const wirePlug = (row, name) => {
+          const rg = row.querySelector("input[type=range]"), vb = row.querySelector(".v");
+          let tm = null, n = 0;
+          rg.oninput = () => {  // the text the plugin would show there, asked of the live instance as the slider moves
+            if (!live()) { vb.textContent = "…"; return; }
+            clearTimeout(tm); tm = setTimeout(async () => {
+              const mine = ++n;
+              try {
+                const r = await api("live_param_text", { track: o.ch, slot: o.k, name, value: +rg.value, take: on });
+                if (mine === n && r.live && r.text != null) { vb.textContent = shown(name, r.text); rg.setAttribute("aria-valuetext", vb.textContent); }
+              } catch { /* the next move asks again */ }
+            }, 40);
+          };
+          rg.onchange = () => fxEdit({ [name]: +(+rg.value).toFixed(4) });
+          vb.onclick = () => typeText(vb, vb.textContent, `${name} value`, async (txt) => {
+            if (live()) {  // the engine finds the travel that shows it, so the setting is kept as a number
+              try {
+                const r = await api("live_param_text", { track: o.ch, slot: o.k, name, text: txt, take: on });
+                if (r.live && typeof r.value === "number") {
+                  rg.value = r.value; vb.textContent = r.text ? shown(name, r.text) : txt; if (r.note) toast(r.note);
+                  return fxEdit({ [name]: +r.value.toFixed(6) }, true);  // a value right at a step edge stays on its side
+                }
+              } catch (e) { return toast(e.message); }
+            }
+            vb.textContent = txt; fxEdit({ [name]: txt }, true);  // kept as text: matched to the plugin when it loads
+          });
+        };
         const fill = (res) => {
+          if (!list.isConnected) return;
           const ql = (B.fxQuery || "").toLowerCase(), hit = res.params.filter((p) => !ql || p.name.toLowerCase().includes(ql));
           q.hidden = res.params.length <= 12;  // a short list needs no search
+          for (const p of res.params) if (p.label) units.set(p.name, p.label);
           list.innerHTML = hit.slice(0, SHOW).map((p) => {
-            const st = f.params[p.name], v = typeof st === "number" ? st : p.value;
-            const txt = typeof st === "string" ? st : typeof st === "number" ? st.toFixed(3) : p.text;
-            return `<div class="fxk ${auto.has(p.name) ? "auto" : ""}" title="${esc(p.name)}${auto.has(p.name) ? ": automated" : ""}${typeof st === "number" ? ". Set to " + st.toFixed(3) + " of its travel" : st != null ? "" : ". As the plugin has it"}">
-              <span class="kn">${esc(p.name)}${auto.has(p.name) ? " ~" : ""}</span><input type="range" min="0" max="1" step="0.001" value="${v}" data-k="${esc(p.name)}" aria-label="${esc(p.name)}">
-              <button class="v" title="Click to type a value from 0 to 1">${esc(txt)}</button></div>`;
-          }).join("") + `<div class="meta">${hit.length > SHOW ? `${SHOW} of ${hit.length} shown: search for the rest. ` : ""}${res.total} setting${res.total === 1 ? "" : "s"}${ql ? `, ${hit.length} match` : ""}.</div>`;
-          list.querySelectorAll(".fxk").forEach((row) => {
-            const name = row.querySelector("[data-k]").dataset.k, clip = (x) => Math.max(0, Math.min(1, +x));
-            wireKnob(row, name, (x) => +clip(x).toFixed(4), clip, (v) => v.toFixed(3), null, (x) => +clip(x).toFixed(4));
-          });
+            const set = f.params[p.name] != null, step = p.steps > 1 ? 1 / (p.steps - 1) : 0.001, txt = shown(p.name, p.text);
+            return `<div class="fxk ${auto.has(p.name) ? "auto" : ""}" title="${esc(p.name)}${auto.has(p.name) ? ": automated" : ""}${set ? ": set here" : ": as the plugin has it"}. Drag the slider, or click the value to type one as the plugin shows it.">
+              <span class="kn">${esc(p.name)}${auto.has(p.name) ? " ~" : ""}</span><input type="range" min="0" max="1" step="${step}" value="${p.value}" data-k="${esc(p.name)}" aria-label="${esc(p.name)}" aria-valuetext="${esc(txt)}">
+              <button class="v" title="Click to type a value as the plugin shows it (now ${esc(txt)})">${esc(txt)}</button></div>`;
+          }).join("") + `<div class="meta">${hit.length > SHOW ? `${SHOW} of ${hit.length} shown: search for the rest. ` : ""}${res.total} setting${res.total === 1 ? "" : "s"}${ql ? `, ${hit.length} match` : ""}${res.live ? " · as the engine plays it" : ""}.</div>`;
+          list.querySelectorAll(".fxk").forEach((row) => wirePlug(row, row.querySelector("[data-k]").dataset.k));
           if (B.focus && B.focus.startsWith("fxp:")) focusKnob();
         };
-        pluginParams(f.device).then((res) => { if (list.isConnected) fill(res); }, (e) => { if (list.isConnected) list.innerHTML = `<span class="meta">${esc(e.message)}</span>`; });
+        const failed = (e) => { if (list.isConnected) list.innerHTML = `<span class="meta">${esc(e.message)}</span>`; };
+        const last = FXLAST.get(`${on}|${at}`); if (last) fill(last);  // the last reading while this one loads
+        ask(false).then(fill, failed);
+        if (!host.compact) {
+          FXLIVE.at = at; FXLIVE.gen = gen();
+          FXLIVE.refill = () => {
+            if (!list.isConnected) { FXLIVE.refill = null; return; }
+            if (B.hold || list.contains(document.activeElement)) return;  // a hand on a control here: the next edit reads again
+            ask(true).then(fill, () => {});
+          };
+        }
         let qt = null;
-        q.oninput = () => { clearTimeout(qt); qt = setTimeout(() => { B.fxQuery = q.value; pluginParams(f.device).then((res) => { if (list.isConnected) fill(res); }, () => {}); }, 200); };
+        q.oninput = () => { clearTimeout(qt); qt = setTimeout(() => { B.fxQuery = q.value; ask(false).then(fill, () => {}); }, 200); };
       }
     }
+    // Drag a strip along the console to move its track (a picked group goes with it); a press that does not travel
+    // is a click. B.hold keeps the console from redrawing under the hand.
+    const stripDrag = (e, id) => {
+      if (e.button || !chsEl) return;
+      const x0 = e.clientX; let ids = null, drop = null;
+      const clear = () => chsEl.querySelectorAll(".ch.dropL, .ch.dropR").forEach((x) => x.classList.remove("dropL", "dropR"));
+      const move = (ev) => {
+        if (!ids) { if (Math.abs(ev.clientX - x0) < 5) return; ids = host.dragGroup(id); B.hold++; B.dragged = true; document.body.classList.add("trackDrag"); }
+        const a = chsEl.getBoundingClientRect();
+        if (ev.clientX < a.left + 30) chsEl.scrollLeft -= 14; else if (ev.clientX > a.right - 30) chsEl.scrollLeft += 14;
+        clear(); drop = null;
+        for (const s of chsEl.querySelectorAll(".ch[data-ch]")) {
+          const r = s.getBoundingClientRect(); if (ev.clientX < r.left - 2 || ev.clientX > r.right + 2) continue;
+          if (ids.includes(s.dataset.ch)) break;
+          const after = ev.clientX > r.left + r.width / 2; s.classList.add(after ? "dropR" : "dropL"); drop = { id: s.dataset.ch, after }; break;
+        }
+      };
+      const up = () => {
+        removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+        if (!ids) return;
+        B.hold--; clear(); document.body.classList.remove("trackDrag");
+        setTimeout(() => { B.dragged = false; }, 0);  // the click that ends a drag picks nothing
+        if (drop) host.move(ids, drop.id, drop.after);
+      };
+      addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+    };
+    // Alt on a picked strip's fader, pan, M or S moves every picked strip with it: levels and pans by the same amount
+    // from where each was. CTL holds each strip's controls so a gesture on one can move the others.
+    const CTL = new Map();
+    const mates = (id, e) => e.altKey && host.group && host.isSel && host.isSel(id) ? host.group().filter((x) => x !== id && CTL.has(x)).map((x) => CTL.get(x)) : [];
+    const sendAll = async (calls) => {  // several edits, then one redraw
+      if (!calls.length) return;
+      B.hold++;
+      try { for (const [fn, args] of calls) await api(fn, args, on); host.edited && host.edited(); } catch (e) { toast(e.message); }
+      B.hold--; await host.reload();
+    };
+    if (chsEl && host.clear) chsEl.addEventListener("click", (e) => { if (e.target === chsEl || e.target.classList.contains("grpSep")) host.clear(); });
     box.querySelectorAll("[data-ch]").forEach((ch) => {
       const id = ch.dataset.ch, t = d.tracks.find((x) => x.id === id), q = (sel) => ch.querySelector(sel);
       const way = q(".slotway"), cap = q(".cap.now"), read = q("button.db"), lo = +way.dataset.lo, v0 = +cap.getAttribute("aria-valuenow");
       let v = v0;
       const show = (x) => { v = +clamp(x, lo, 12).toFixed(1); cap.style.bottom = faderPos(v) + "%"; cap.setAttribute("aria-valuenow", v); read.textContent = dbName(v); liveMix(id, { db: v }, on); };
       const commit = () => { if (v !== v0) set(id, { volume_db: v }); }, nudge = nudger(`${id}:cap`, commit);
+      CTL.set(id, { id, t, fader: { show: (x) => show(x), get: () => v, v0 } });
       way.onpointerdown = (ev) => {
-        const y0 = ev.clientY, p0 = faderPos(v); cap.focus({ preventScroll: true });
-        drag(way, ev, (e, bx) => show(step(dbAt(clamp(p0 + (y0 - e.clientY) / bx.height * 100, 0, 100)), e.shiftKey ? 0.1 : 0.5)), (ok) => { if (ok) commit(); else show(v0); });
+        const y0 = ev.clientY, p0 = faderPos(v), s0 = v, gang = mates(id, ev).map((c) => ({ c, f: c.fader, from: c.fader.get() }));
+        cap.focus({ preventScroll: true });
+        drag(way, ev, (e, bx) => {
+          show(step(dbAt(clamp(p0 + (y0 - e.clientY) / bx.height * 100, 0, 100)), e.shiftKey ? 0.1 : 0.5));
+          gang.forEach((g) => g.f.show(g.from + (v - s0)));
+        }, (ok) => {
+          if (!gang.length) { if (ok) commit(); else show(v0); return; }
+          if (!ok) { show(v0); gang.forEach((g) => g.f.show(g.f.v0)); return; }
+          sendAll([[id, v, v0], ...gang.map((g) => [g.c.id, g.f.get(), g.f.v0])].filter(([, a, b]) => a !== b)
+            .map(([x, a]) => ["track_update", { track: x, volume_db: a }]));
+        });
       };
       way.ondblclick = () => { show(0); commit(); };
       cap.onkeydown = (e) => {
@@ -303,7 +423,14 @@ const TTConsole = (() => {
       ch.querySelectorAll("[data-fxrm]").forEach((b) => b.onclick = () => { fxGone(id, +b.dataset.fxrm); send("fx_remove", { track: id, index: +b.dataset.fxrm }, d.source.rev); });
       const addFx = q('[data-add="fx"]'); if (addFx) addFx.onclick = () => openDevicePicker(false, (dev) => send("fx_add", { track: id, device: dev }));
       const sum = q("[data-tomix]"); if (sum && host.toMix) sum.onclick = () => host.toMix(id);
-      const plate = q(".plate"); if (plate && host.select && t) plate.onclick = () => host.select(id);
+      if (host.select && t) {
+        // a click anywhere on the strip that is not a control picks it; the name plate and the top drag it along
+        ch.addEventListener("click", (e) => {
+          if (B.dragged || e.target.closest("button, input, select, .slotway, .pan, .fxPanel")) return;
+          host.select(id, e);
+        });
+        if (host.move) [q(".plate"), q(".chTop")].forEach((h) => h && h.addEventListener("pointerdown", (e) => stripDrag(e, id)));
+      }
       if (!t) return;  // the master strip has a level and a chain; the rest is per track
       const pan = q(".pan"), lab = q(".pan .pv"), p0 = t.pan, ghost = was(t, "pan") ? t.was.pan : null; let p = p0;
       const showPan = (x) => {
@@ -311,9 +438,19 @@ const TTConsole = (() => {
         pan.querySelector("svg").outerHTML = knobSvg(p, ghost); pan.setAttribute("aria-valuenow", p); lab.textContent = panName(p); liveMix(id, { pan: p }, on);
       };
       const commitPan = () => { if (p !== p0) set(id, { pan: p }); }, nudgePan = nudger(`${id}:pan`, commitPan);
+      CTL.get(id).pan = { show: (x) => showPan(x), get: () => p, p0 };
       pan.onpointerdown = (ev) => {
-        const x0 = ev.clientX, y0 = ev.clientY, start = p; pan.focus({ preventScroll: true });
-        drag(pan, ev, (e) => showPan(step(start + ((e.clientX - x0) - (e.clientY - y0)) / (e.shiftKey ? 600 : 120), e.shiftKey ? 0.01 : 0.05)), (ok) => { if (ok) commitPan(); else showPan(p0); });
+        const x0 = ev.clientX, y0 = ev.clientY, start = p, gang = mates(id, ev).filter((c) => c.pan).map((c) => ({ c, k: c.pan, from: c.pan.get() }));
+        pan.focus({ preventScroll: true });
+        drag(pan, ev, (e) => {
+          showPan(step(start + ((e.clientX - x0) - (e.clientY - y0)) / (e.shiftKey ? 600 : 120), e.shiftKey ? 0.01 : 0.05));
+          gang.forEach((g) => g.k.show(g.from + (p - start)));
+        }, (ok) => {
+          if (!gang.length) { if (ok) commitPan(); else showPan(p0); return; }
+          if (!ok) { showPan(p0); gang.forEach((g) => g.k.show(g.k.p0)); return; }
+          sendAll([[id, p, p0], ...gang.map((g) => [g.c.id, g.k.get(), g.k.p0])].filter(([, a, b]) => a !== b)
+            .map(([x, a]) => ["track_update", { track: x, pan: a }]));
+        });
       };
       pan.ondblclick = () => { showPan(0); commitPan(); };
       pan.onkeydown = (e) => {
@@ -335,8 +472,14 @@ const TTConsole = (() => {
         .map((b) => [`Send to ${b.name}`, () => sendList([...t.sends, { id: b.id, db: -12 }])]));
       ch.querySelectorAll('[data-add="out"]').forEach((ok) => ok.onclick = () => menu(under(ok), [{ id: "master", name: "Master" }, ...buses.filter((b) => b.id !== id)]
         .map((b) => [`${b.id === (t.output_id || t.output) ? "• " : ""}Out to ${b.name}`, () => { if (b.id !== (t.output_id || t.output)) set(id, { output: b.id }); }])));
-      q(".ms .m").onclick = () => set(id, { mute: !t.mute });
-      q(".ms .s").onclick = () => set(id, { solo: !t.solo });
+      // M and S: with Alt, every picked strip goes the way this one goes
+      const flip = (k) => (e) => {
+        const to = !t[k], gang = mates(id, e).filter((c) => c.t && !c.t[k] !== !to);
+        if (!gang.length) return set(id, { [k]: to });
+        sendAll([id, ...gang.map((c) => c.id)].map((x) => ["track_update", { track: x, [k]: to }]));
+      };
+      q(".ms .m").onclick = flip("mute");
+      q(".ms .s").onclick = flip("solo");
     });
     meters();  // the live peaks, without waiting for the next frame
     if (B.focus && B.focus.startsWith("fxp:")) {  // a setting just sent keeps the focus (a plugin's list fills in later)
@@ -378,19 +521,38 @@ const TTMix = (() => {
   function draw(force = false) {
     const w = where(), box = boxOf(w); if (!box) return;
     if (!force && (R.B.hold || (box.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)))) return;
-    const sig = JSON.stringify([w, R.version, R.err, !!S.doc, prefs, S.sel.track, R.B.fxOpen]);
-    if (!force && sig === R.sig && box.firstElementChild) return;
+    // the picked tracks are not in the signature: a pick only moves the marks (marks()), it does not rebuild
+    const sig = JSON.stringify([w, R.version, R.err, !!S.doc, prefs, R.B.fxOpen]);
+    if (!force && sig === R.sig && box.firstElementChild) { marks(false); return; }
     R.sig = sig;
     head();
     if (!S.doc) { box.innerHTML = `<div class="empty">Open or create a project to mix it.</div>`; return; }
     if (!R.data) { box.innerHTML = `<div class="empty">${R.err ? esc(R.err) : "Reading the mix…"}</div>`; return; }
     TTConsole.render(box, R.data, R.B, {
-      take: S.take || null, compact: w === "tab", fill: true, hide: prefs.hide, narrow: prefs.narrow, selected: S.sel.track,
+      take: S.take || null, compact: w === "tab", fill: true, hide: prefs.hide, narrow: prefs.narrow,
+      isSel: (id) => S.sel.tracks.has(id),
       active: () => !!where(), redraw: () => draw(true),
       reload: async () => { R.version = null; await load(); loadState().catch(() => {}); },
-      select: (id) => { S.sel.track = id; draw(true); },
-      toMix: (id) => { S.sel.track = id; window.Studio?.room("mix"); },
+      select: (id, e) => pickTrack(id, e, "mix"),
+      clear: () => clearTrackSel("mix"),
+      dragGroup: (id) => dragGroup(id, "mix"),
+      group: () => S.doc ? S.doc.tracks.map((t) => t.id).filter((x) => S.sel.tracks.has(x)) : [],
+      move: (ids, target, after) => moveTracks(ids, target, after),
+      toMix: (id) => { S.sel.track = id; R.reveal = true; window.Studio?.room("mix"); },
     });
+    if (R.reveal) { R.reveal = false; marks(true); }
+  }
+  // Show the picked tracks on the console without redrawing it; scroll: bring the one in front into view.
+  function marks(scroll) {
+    const box = boxOf(where());
+    if (!box) { if (scroll) R.reveal = true; return; }  // the console is hidden: it scrolls when it next shows
+    box.querySelectorAll(".chs .ch[data-ch]").forEach((ch) => ch.classList.toggle("sel", S.sel.tracks.has(ch.dataset.ch)));
+    const chs = box.querySelector(".chs"), id = S.sel.track;
+    const el = scroll && id && chs && [...chs.querySelectorAll(".ch[data-ch]")].find((x) => x.dataset.ch === id);
+    if (!el) return;
+    const a = chs.getBoundingClientRect(), b = el.getBoundingClientRect();
+    const by = b.left < a.left + 8 ? b.left - a.left - 8 : b.right > a.right - 8 ? b.right - a.right + 8 : 0;
+    if (by) chs.scrollLeft += by;  // at once: a redraw mid-animation would keep a half-way scroll
   }
   function head() {
     const src = $m("#mixSrc"); if (!src) return;
@@ -405,6 +567,6 @@ const TTMix = (() => {
   document.querySelectorAll("#mixWidth button").forEach((b) => b.onclick = () => { prefs.narrow = b.dataset.w === "n"; save(); draw(true); });
   window.addEventListener("resize", () => { if (where()) draw(true); });
   // called by renderAll (the Desk's state reloaded) and when the room or tab opens
-  return { refresh: () => { if (where()) load(); }, show: () => load(true) };
+  return { refresh: () => { if (where()) load(); }, show: () => { R.reveal = true; return load(true); }, marks };
 })();
 window.TTConsole = TTConsole; window.TTMix = TTMix;  // app.js reaches them as window.* (a top-level const is not one)

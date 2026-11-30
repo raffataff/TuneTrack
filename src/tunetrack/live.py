@@ -22,7 +22,7 @@ import numpy as np
 import soundfile as sf
 
 from . import config, eqmap, synths
-from .engine import Renderer, audio_track_input, resolve_device, sidechain_links, soloed_sources
+from .engine import Renderer, audio_track_input, resolve_device, soloed_sources
 from .model import Device, Project, Track, read_rev
 
 TPB = 960  # the offline renderer hands notes over as a MIDI file at this resolution; keep the same grid
@@ -346,27 +346,28 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
         warnings.append("bus routing has a cycle; some buses were skipped")
 
     has_audio: set[str] = set()   # tracks with a signal before the fader (what a sidechain key can listen to)
-    key_ids = {kid for _o, _d, kid in sidechain_links(p)}
     tracks = []
 
     for t in sources:
+        # Mute and solo only switch the strip off at its fader: its instrument stays loaded and keeps being fed its
+        # notes, so a solo (or un-solo) is a flag the engine flips at once, never a reload of every other track's
+        # plugins (which took seconds and left freshly loaded instruments hanging notes past a stop).
         audible = (not t.mute) and t.id in playing
         entry = {"id": t.id, "name": t.name, "kind": t.kind, "source": None, "fx": [], "on": audible}
-        if audible or t.id in key_ids:
+        try:
+            spec = r.track_spec(t)
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"track '{t.name}': {e}")
+            spec = None
+        if spec is not None:
             try:
-                spec = r.track_spec(t)
+                entry.update(strip_source(r, t, spec, warnings))
+                has_audio.add(t.id)
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"track '{t.name}': {e}")
-                spec = None
-            if spec is not None:
-                try:
-                    entry.update(strip_source(r, t, spec, warnings))
-                    has_audio.add(t.id)
-                except Exception as e:  # noqa: BLE001
-                    warnings.append(f"track '{t.name}': {e}")
-                    entry["source"], entry["fx"] = None, []
+                entry["source"], entry["fx"] = None, []
         tr = (tracking or {}).get(t.id)
-        if tr and audible:
+        if tr:
             try:
                 _tracked(r, t, entry, tr, warnings)
                 has_audio.add(t.id)
@@ -377,7 +378,7 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
     for b in buses.values():
         ok = b.id in live_buses
         entry = {"id": b.id, "name": b.name, "kind": "bus", "source": None, "on": ok and not b.mute,
-                 "fx": fx_chain(p, b.fx, f"bus '{b.name}'", warnings) if ok and not b.mute else []}
+                 "fx": fx_chain(p, b.fx, f"bus '{b.name}'", warnings) if ok else []}
         tracks.append((b, entry))
 
     out_tracks = []
@@ -435,6 +436,19 @@ def _tracked(r: Renderer, t: Track, entry: dict, tr: dict, warnings: list[str]) 
             return
         src["thru"] = True
         src["thru_from"] = int(tr.get("key") or 0)  # which keyboard (the engine's number for it; 0 = any)
+
+
+def loaded_places(p: Project, devices: list[Device]) -> list[int]:
+    """The places in an insert chain (0 = first) of the effects the engine loads, in its order: its ref
+    "<owner>/fx/<n>" is the n-th of these. A bypassed effect, or one that cannot be built, is not loaded."""
+    out = []
+    for i, d in enumerate(devices):
+        try:
+            if _fx_spec(d, p, "", []) is not None:
+                out.append(i)
+        except Exception:  # noqa: BLE001 - fx_chain leaves it out too
+            pass
+    return out
 
 
 def fx_chain(p: Project, devices: list[Device], label: str, warnings: list[str]) -> list[dict]:
@@ -504,15 +518,18 @@ class Engine:
     """A running engine process. Not thread-safe per call id; one caller at a time is the intended use."""
 
     def __init__(self, device: str | None = None, no_device: bool = False, per_sample: bool = False,
-                 on_event=None, threads: int | None = None, inputs: bool = False):
+                 on_event=None, threads: int | None = None, inputs: bool = False, standby: bool = False):
         """threads: how many threads compute the session's strips side by side (None: one per physical core but
-        one, at most 8). Offline renders that run several engines at once share the cores out between them."""
+        one, at most 8). Offline renders that run several engines at once share the cores out between them.
+        standby: prepared for real-time play, with no audio device until `call("device", ...)` opens one."""
         exe = engine_exe()
         if exe is None:
             raise EngineError("the live engine is not built: see engine/README.md")
         args = [str(exe)]
         if no_device:
             args.append("--no-device")
+        elif standby:
+            args.append("--standby")
         elif device:
             args += ["--device", device]
         if inputs and not no_device:
@@ -671,11 +688,11 @@ class Player:
     whatever edits it (an agent's tools, the editor, a take being accepted) is heard without stopping."""
 
     def __init__(self, path: str | Path, device: str | None = None, on_event=None, per_sample: bool | None = None,
-                 no_device: bool = False, guide: float | None = None):
+                 no_device: bool = False, guide: float | None = None, standby: bool = False):
         self.path = Path(path)
         self.guide = guide  # dB of the picture's own sound under the music (None: not heard); see build_spec
         # per_sample: built-in synths behave as in the offline render (what agents measure and what gets exported)
-        self.engine = Engine(device=device, no_device=no_device, on_event=on_event,
+        self.engine = Engine(device=device, no_device=no_device, on_event=on_event, standby=standby,
                              per_sample=synth_per_sample() if per_sample is None else per_sample)
         self.rev = -1
         self.project: Project | None = None

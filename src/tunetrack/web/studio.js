@@ -53,26 +53,36 @@ function line(seat, at, cls, html, plain) {
   const a = seatAct(seat); a.lines.push({ at, seat, cls: cls + (isLong(html) ? " long" : ""), html }); if (a.lines.length > 300) a.lines.splice(0, 100);
   if (plain) a.last = plain;
 }
-function feed(at, cls, html, seat = "") { ST.feed.push({ at, seat, cls: cls + (isLong(html) ? " long" : ""), html }); if (ST.feed.length > 500) ST.feed.splice(0, 150); }
+function feed(at, cls, html, seat = "", msg = null) { ST.feed.push({ at, seat, cls: cls + (isLong(html) ? " long" : ""), html, msg }); if (ST.feed.length > 500) ST.feed.splice(0, 150); }
 // Whatever was said in full: older events carry a shortened copy, the board keeps the whole message.
 const fullText = (e) => { const m = e.id && ST.board && ST.board.messages.find((x) => x.id === e.id); return (m && m.text) || e.text || ""; };
 document.addEventListener("click", (ev) => {
   const el = ev.target.closest && ev.target.closest(".log div.long"); if (!el) return;
-  const t = el.querySelector("time"), box = modal(`<h2>${t ? esc(t.textContent) : ""}</h2><div class="reader"></div><div class="row"><button class="ghost" id="rdClose">Close</button></div>`);
+  const card = el.closest(".tbMsg"), t = el.querySelector("time");
+  const head = card ? [...card.querySelectorAll("header > *")].map((x) => x.textContent).join(" ") : t ? t.textContent : "";
+  const box = modal(`<h2>${esc(head)}</h2><div class="reader"></div><div class="row"><button class="ghost" id="rdClose">Close</button></div>`);
   const body = el.cloneNode(true); if (body.firstElementChild && body.firstElementChild.tagName === "TIME") body.firstElementChild.remove();
   box.querySelector(".reader").innerHTML = body.innerHTML; $("#rdClose").onclick = closeModal;
 });
+const FX_KICK = { start: 1, tool: 0.5, says: 0.3, end: 0.8 };
+function fxKick(e) {
+  if (e.kind === "run") window.ScreenFX.kick(e.seat, FX_KICK[e.what] || 0.3);
+  else if (e.kind === "take" || e.kind === "task") window.ScreenFX.kick(e.seat, e.state === "submitted" || e.state === "done" ? 1 : 0.4);
+  else if (e.kind === "message" && SHORT[e.sender]) window.ScreenFX.kick(e.sender, 0.35);
+  else if (e.kind === "report" && SHORT[e.sender]) window.ScreenFX.kick(e.sender, 0.7);
+}
 function ingest(events) {
   for (const e of events) {
     if (e.seq <= ST.lastSeq) continue;
     ST.lastSeq = e.seq;
+    if (window.ScreenFX && Date.now() / 1000 - e.at < 5) fxKick(e);  // the seat's screen flares (screenfx.js); not for history
     const who = e.seat ? `<b>${esc(title(e.seat))}</b>` : "";
     if (e.kind === "run") {
       const a = seatAct(e.seat);
       if (e.what === "start") { a.started = e.at; a.hits = []; line(e.seat, e.at, "note", `run starts on ${esc(e.task)} · ${esc(e.agent || "")}${e.take ? " · take " + esc(e.take) : ""}`, "starting…"); feed(e.at, "", `${who} starts ${esc(e.task)}${e.take ? " in " + esc(e.take) : ""}`, e.seat || e.sender || e.from || ""); }
       else if (e.what === "tool") { a.hits.push(e.at); line(e.seat, e.at, "tool", `› <b>${esc(e.tool)}</b>`, "› " + e.tool); }
       else if (e.what === "says") line(e.seat, e.at, "say", esc(e.text), e.text.replace(/\s+/g, " "));
-      else if (e.what === "end") { a.started = null; line(e.seat, e.at, e.ok ? "good" : "bad", e.ok ? `run ended · ${e.tools} tool calls` : `run ended early: ${esc(e.error || "no reason given")}`, e.ok ? "run ended" : "ended early: " + (e.error || "")); feed(e.at, e.ok ? "" : "bad", `${who} ${e.ok ? "finished its run" : "stopped early: " + esc(e.error || "no reason given")}`, e.seat || e.sender || e.from || ""); }
+      else if (e.what === "end") { a.started = null; usageRefresh();line(e.seat, e.at, e.ok ? "good" : "bad", e.ok ? `run ended · ${e.tools} tool calls` : `run ended early: ${esc(e.error || "no reason given")}`, e.ok ? "run ended" : "ended early: " + (e.error || "")); feed(e.at, e.ok ? "" : "bad", `${who} ${e.ok ? "finished its run" : "stopped early: " + esc(e.error || "no reason given")}`, e.seat || e.sender || e.from || ""); }
     } else if (e.kind === "task") {
       const t = `${esc(e.id)} “${esc(e.title)}” → ${esc(String(e.state).replace("_", " "))}${e.reason ? " (" + esc(e.reason) + ")" : ""}`;
       line(e.seat, e.at, e.state === "done" ? "good" : e.state === "needs_you" ? "note" : "", t);
@@ -84,7 +94,7 @@ function ingest(events) {
       delete ST.diffs[e.id]; delete AB.cache[e.id];
     } else if (e.kind === "message") {
       const text = fullText(e);
-      feed(e.at, "say" + (e.sender === "you" ? " you" : ""), `<i>${esc(title(e.sender))} → ${esc(title(e.to))}</i>  ${esc(text)}`, SHORT[e.sender] ? e.sender : e.to);
+      feed(e.at, "say" + (e.sender === "you" ? " you" : ""), `<i>${esc(title(e.sender))} → ${esc(title(e.to))}</i>  ${esc(text)}`, SHORT[e.sender] ? e.sender : e.to, { from: e.sender, to: e.to, text });
       for (const s of [e.sender, e.to]) if (SHORT[s]) line(s, e.at, "say", `<i>${esc(title(e.sender))} → ${esc(title(e.to))}:</i> ${esc(text)}`);
       if (window.Voice) window.Voice.heard(e, text, title(e.sender));  // voice.js reads new ones aloud (old history too comes through here)
     } else if (e.kind === "attention") {
@@ -141,11 +151,12 @@ function renderHeader() {
   btn.disabled = !ST.board || !!c.elsewhere;
   btn.title = c.elsewhere ? "This session's crew is being run from a terminal (tunetrack crew run)" : c.running ? "Stop the crew: running agents stop, their tasks go back in the queue" : "Let the seated agents work on the open tasks";
   $("#briefBtn").disabled = !ST.board;
-  const active = Object.keys(c.active || {}).length, cost = c.usage && c.usage.cost_usd ? ` · $${c.usage.cost_usd.toFixed(2)}` : "";
+  const active = Object.keys(c.active || {}).length;  // tokens and cost: the ANALYTICS display
   read.innerHTML = c.error ? `<span class="amb">FAULT</span>` : c.elsewhere ? `<span class="amb">RUN BY TERMINAL</span>`
-    : c.running ? `${active ? `<span class="amb">${active} AT WORK</span>` : "LISTENING"} · ${String(c.launches).padStart(2, "0")}/${c.max_runs}${cost}`
-    : c.launches ? `<span class="dimv">STOPPED · ${c.launches} RUNS${cost}</span>` : `<span class="dimv">STANDBY</span>`;
+    : c.running ? `${active ? `<span class="amb">${active} AT WORK</span>` : "LISTENING"} · ${String(c.launches).padStart(2, "0")}/${c.max_runs}`
+    : c.launches ? `<span class="dimv">STOPPED · ${c.launches} RUNS</span>` : `<span class="dimv">STANDBY</span>`;
   read.title = c.error || "Agent runs this session / the limit before the crew stops and asks you";
+  $("#analytics .lamp").className = "lamp" + (active ? " amber pulse" : c.running ? " green" : "");
   $("#needsCount").textContent = n; $("#needsBtn").classList.toggle("hot", n > 0);
   $("#needsBtn").querySelector(".lamp").className = "lamp" + (n ? " red blink" : "");
   $("#needsHead").textContent = String(n).padStart(2, "0"); $("#needsHead").classList.toggle("hot", n > 0);
@@ -153,28 +164,60 @@ function renderHeader() {
   $("#repBtn").textContent = reps ? `REPORTS ${reps}` : "REPORTS"; $("#repBtn").classList.toggle("on", reps > 0); $("#repBtn").disabled = !ST.board;
   $("#needs h2 .lamp").className = "lamp" + (n ? " red blink" : "");
   if (window.TTNeeds) { TTNeeds.renderInvolve(); TTNeeds.update(); }  // the INVOLVE key, and the sheet if it is open
+  window.TTAlerts?.check(ST.board);  // a new Needs You item: the alert sound, and a notification when you're away
 }
-// subscription limits each agent app last reported (5-hour and weekly windows); polled, since runs update them
-const USAGE_NAMES = { claude: ["CLAUDE", "CL"], codex: ["CODEX", "CX"] };
+// ANALYTICS: an LCD like the ones on outboard gear. Row 1: what this project's agent runs used (tokens in / out, and
+// the dollars spent on API-billed runs only: a Claude or Codex plan run spends plan usage, shown on the rows below). Then each app's subscription limits as it last reported them (5-hour and
+// weekly windows, with the time to the 5-hour reset). Polled, and redrawn when a run ends.
+const USAGE_NAMES = { claude: "CLAUDE", codex: "CODEX", kilo: "KILO", agy: "ANTIGRAVITY", script: "SCRIPT", other: "OTHER" };
+const tokFmt = (n) => { n = +n || 0; const f = (v, u) => (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0)) + u;
+  return n < 1000 ? String(n) : n < 1e6 ? f(n / 1e3, "K") : n < 1e9 ? f(n / 1e6, "M") : f(n / 1e9, "G"); };
+// a figure on the glass, over its unlit segments (every digit as an 8, the way a segment display shows them)
+const lcdNum = (s, cls = "") => `<b class="dg ${cls}"><s>${esc(s.replace(/[0-9]/g, "8"))}</s><span>${esc(s)}</span></b>`;
+const lcdBar = (pct, off) => { const lit = off ? 0 : Math.max(0, Math.min(10, Math.round(pct / 10)));
+  return `<i class="bar">${Array.from({ length: 10 }, (_, i) => `<i class="${i < lit ? (i >= 8 ? "on hot" : "on") : ""}"></i>`).join("")}</i>`; };
 async function renderUsage() {
   let u; try { u = await api("crew_usage"); } catch { return; }
-  const el = $("#usageRead"), now = u.now || Date.now() / 1000, parts = [], tips = [];
+  const el = $("#analytics"), now = u.now || Date.now() / 1000, rows = [], tips = [], p = u.project;
   const when = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
   const ago = (t) => { const m = Math.round((now - t) / 60); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
-  for (const [k, [name, short]] of Object.entries(USAGE_NAMES)) {
+  if (p) {
+    const has = p.metered > 0;
+    rows.push(`<div class="anRow prj"><span class="nm">PROJECT</span>`
+      + `<span class="f"><i class="lbl">IN</i>${lcdNum(has ? tokFmt(p.input_tokens) : "-----", has ? "" : "off")}</span>`
+      + `<span class="f"><i class="lbl">OUT</i>${lcdNum(has ? tokFmt(p.output_tokens) : "-----", has ? "" : "off")}</span>`
+      + `<span class="f"><i class="lbl">API $</i>${lcdNum(p.priced ? p.cost_usd.toFixed(2) : "--.--", p.priced ? "" : "off")}</span></div>`);
+    tips.push(`${p.name}: ${p.runs} agent run${p.runs === 1 ? "" : "s"}, ${p.metered} reported tokens; ${p.plan_runs || 0} on a plan, ${p.priced} billed through an API`);
+    if (has) tips.push(`  ${(+p.input_tokens).toLocaleString()} in (${(+p.cached_tokens).toLocaleString()} of them cached reads) · ${(+p.output_tokens).toLocaleString()} out`);
+    for (const [k, r] of Object.entries(p.by_runner || {})) {
+      const how = r.plan_runs === r.runs ? "plan usage" : r.plan_runs ? `${r.runs - r.plan_runs} on API, ${r.plan_runs} on plan` : "API";
+      tips.push(`  ${USAGE_NAMES[k] || k.toUpperCase()}: ${r.runs} runs · ${tokFmt(r.input_tokens)} in · ${tokFmt(r.output_tokens)} out · ${how}${r.priced ? ` · $${r.cost_usd.toFixed(2)}` : ""}${r.metered < r.runs ? ` (${r.runs - r.metered} runs reported no tokens)` : ""}`);
+    }
+    tips.push("  API $: money spent on runs billed per token (Kilo, or Claude on an API key). Runs on a Claude or Codex",
+      "  plan, or Antigravity, cost no dollars here: they spend your plan's usage, the 5H / WK rows.", "");
+  }
+  for (const k of ["claude", "codex"]) {
     const r = u[k]; if (!r) continue;
-    const win = (w, label, cls) => {
-      if (!w) return "";
+    const name = USAGE_NAMES[k], cells = [];
+    for (const [key, label] of [["5h", "5H"], ["week", "WK"]]) {
+      const w = r[key];
+      if (!w) { cells.push(`<span class="f"><i class="lbl">${label}</i>${lcdBar(0, true)}${lcdNum("--%", "off")}</span>`); continue; }
       const reset = w.resets_at && w.resets_at < now, pct = Math.round(w.used_pct);
       tips.push(`${name} ${label}: ${reset ? `was ${pct}%, window has reset since` : `${pct}% used, resets ${w.resets_at ? when(w.resets_at) : "?"}`}`);
-      return `<span class="${cls}"><i class="lbl">${label} </i><b class="${reset ? "dimv" : pct >= 90 ? "amb" : ""}">${reset ? "–" : pct + "%"}</b></span>`;
-    };
-    parts.push(`<span class="uName" data-short="${short}"><i class="lbl">${name}</i></span>${win(r["5h"], "5H", "")}${win(r.week, "WK", "wk")}`);
+      cells.push(`<span class="f"><i class="lbl">${label}</i>${lcdBar(pct, reset)}${lcdNum(reset ? "--%" : String(pct).padStart(2, "0") + "%", reset ? "off" : pct >= 90 ? "hot" : "")}</span>`);
+    }
+    const w5 = r["5h"], left = w5 && w5.resets_at ? w5.resets_at - now : 0;
+    const rst = left > 0 ? `${Math.floor(left / 3600)}:${String(Math.floor(left % 3600 / 60)).padStart(2, "0")}` : "-:--";
+    cells.push(`<span class="f"><i class="lbl">RST</i>${lcdNum(rst, left > 0 ? "" : "off")}</span>`);
+    rows.push(`<div class="anRow"><span class="nm">${name}</span>${cells.join("")}</div>`);
     tips.push(`  (last reported ${ago(r.seen_at)})`);
   }
-  el.hidden = !parts.length; el.innerHTML = parts.join('<span class="dimv">·</span>');
-  el.title = tips.join("\n") + "\nFigures come from each app's own output; they update when that app runs. Antigravity and Kilo don't report limits.";
+  el.hidden = !rows.length;
+  el.querySelector(".anGlass").innerHTML = rows.join("");
+  el.title = tips.join("\n") + "\nLimits come from each app's own output and update when that app runs; Antigravity and Kilo don't report them. RST: time to the 5-hour reset.";
 }
+let usageSoon = 0;
+const usageRefresh = () => { clearTimeout(usageSoon); usageSoon = setTimeout(renderUsage, 800); };
 renderUsage(); setInterval(renderUsage, 60000);
 $("#crewBtn").onclick = async () => {
   if (ST.crew && ST.crew.running) { await call("crew_stop", {}, "stopping the crew…"); return; }
@@ -365,7 +408,7 @@ function buildUnits() {
     q(".purpose").textContent = s.purpose; q(".purpose").title = s.purpose;
     q('[data-k="fold"]').onclick = () => foldSeat(s.seat); q(".ident").ondblclick = (e) => { if (!e.target.closest("button")) foldSeat(s.seat); };
     u.querySelectorAll(".ear").forEach((el) => { el.title = "Drag to move this unit in the rack"; el.onpointerdown = (e) => dragUnit(e, u); });
-    box.appendChild(u); ST.units[s.seat] = u;
+    box.appendChild(u); ST.units[s.seat] = u; window.ScreenFX?.attach(s.seat, q(".screen"));
   }
 }
 function renderUnits() {
@@ -373,7 +416,7 @@ function renderUnits() {
   if (!ST.units[ST.board.seats[0].seat] || !ST.units[ST.board.seats[0].seat].isConnected) buildUnits();
   for (const s of ST.board.seats) {
     const u = ST.units[s.seat], q = (sel) => u.querySelector(sel), [state, lamp, label] = seatState(s), t = taskOf(s.task), a = seatAct(s.seat);
-    u.dataset.state = state; u.classList.toggle("vacant", !s.occupant); u.classList.toggle("open", ST.open === s.seat);
+    u.dataset.state = state; window.ScreenFX?.state(s.seat, state === "working"); u.classList.toggle("vacant", !s.occupant); u.classList.toggle("open", ST.open === s.seat);
     // the dial says the state in a word or two; whatever more the label says goes on the screen's top line
     const word = dialWord(state, label), st = q(".state");
     q(".lamp").className = "lamp " + lamp; q(".lampcol").setAttribute("aria-label", label); q(".lampcol").title = label;
@@ -1135,10 +1178,12 @@ async function openSeatPicker(seat, opts = {}) {
 function markAb() { document.querySelectorAll("[data-ab]").forEach((b) => b.classList.toggle("playing", AB.key === b.dataset.ab)); }
 AB.el.onended = () => { AB.key = null; markAb(); };
 function hush() { if (!AB.el.paused) AB.el.pause(); AB.key = null; markAb(); }
-async function audition(take) {
+// from: seconds to start at (a "hear it from bar N" key); without it, switching A <-> B keeps your place
+async function audition(take, from = null) {
   const key = take || "session";
-  if (AB.key === key) { hush(); return; }
-  const at = AB.key && !AB.el.paused ? AB.el.currentTime : 0;  // switching A <-> B keeps your place
+  if (AB.key === key && from == null) { hush(); return; }
+  if (AB.key === key && !AB.el.paused) { AB.el.currentTime = Math.min(from, AB.el.duration || from); return; }
+  const at = from != null ? from : AB.key && !AB.el.paused ? AB.el.currentTime : 0;
   const meta = take && ST.board.takes.find((t) => t.id === take), sig = take ? (meta ? takeSig(meta) : "gone") : String(S.sessionVersion);
   let c = AB.cache[key];
   try {
@@ -1253,13 +1298,30 @@ function renderNeeds() {
 }
 
 // ---------------------------------------------------------------- monitor / talkback
+// Talk is a card in the speaker's colour: a header (who → whom, time) over the words. Everything else (runs,
+// tasks, takes) is a slim line with the seat's bar, so the conversation stands out from the bookkeeping.
+const MARK = { good: "✓", bad: "✕", note: "!" };
+function monitorHtml(lines) {
+  const name = (s) => s === "you" ? "You" : s === "all" ? "Everyone" : title(s);
+  return lines.map((l) => {
+    const m = l.msg;
+    if (m) {
+      const from = m.from === "you" ? "you" : (SHORT[m.from] ? m.from : ""), to = SHORT[m.to] ? m.to : "";
+      return `<article class="tbMsg${from === "you" ? " you" : ""}" data-seat="${esc(from)}">
+        <header><span class="tbWho">${esc(name(m.from))}</span><span class="tbArrow">→</span><span class="tbTo" data-seat="${esc(to)}">${esc(name(m.to))}</span><time>${clock(l.at)}</time></header>
+        <div class="tbBody${isLong(m.text) ? " long" : ""}">${esc(m.text)}</div></article>`;
+    }
+    const k = (l.cls.match(/\b(good|bad|note)\b/) || [])[1] || "";
+    return `<div class="tbEv ${k}" data-seat="${esc(l.seat || "")}"><span class="tbMark">${MARK[k] || "·"}</span><span class="tbTxt">${l.html}</span><time>${clock(l.at)}</time></div>`;
+  }).join("");
+}
 function renderMonitor() {
   const box = $("#tbLog"), stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const lines = ST.talkOnly ? ST.feed.filter((l) => l.cls.startsWith("say")) : ST.feed;
   const sig = lines.length + ":" + ST.talkOnly + ":" + (lines.length ? lines[lines.length - 1].at : 0);
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
-    box.innerHTML = lines.length ? `<div class="log">${logHtml(lines.slice(-250))}</div>` : `<div class="log"><div>${ST.board ? "The room is quiet. Brief the Producer, or talk to a seat below." : "No session open."}</div></div>`;
+    box.innerHTML = lines.length ? `<div class="log tbFeed">${monitorHtml(lines.slice(-250))}</div>` : `<div class="log"><div>${ST.board ? "The room is quiet. Brief the Producer, or talk to a seat below." : "No session open."}</div></div>`;
     if (stick) box.scrollTop = box.scrollHeight;
   }
   const tg = $("#tbTargets");
@@ -1376,7 +1438,7 @@ async function openCrewPick() {
   };
 }
 $("#repBtn").onclick = openReports;
-document.addEventListener("click", (ev) => { const el = ev.target.closest && ev.target.closest("#tbLog [data-report], .benchBody [data-report]"); if (el) { ev.stopPropagation(); openReport(el.dataset.report); } }, true);
+document.addEventListener("click", (ev) => { const el = ev.target.closest && ev.target.closest("#tbLog [data-report], .benchBody [data-report], .nyW [data-report]"); if (el) { ev.stopPropagation(); openReport(el.dataset.report); } }, true);
 
 // ---------------------------------------------------------------- wiring
 function render() {
@@ -1391,16 +1453,16 @@ window.Studio = {
     const project = board ? board.session : null;
     if (project !== ST.project) {
       ST.project = project; ST.units = {}; $("#units").innerHTML = ""; $("#needsList").innerHTML = ""; delete $("#needsList").dataset.sig; AB.cache = {}; hush();
-      window.TTLinks?.reset();
+      window.TTLinks?.reset(); window.TTAlerts?.reset();
       const open = store.get("open", ""); ST.open = board && board.seats.some((s) => s.seat === open) ? open : null;
-      connect();
+      connect(); usageRefresh();
     }
     render();
   },
   render, hush, listen, room: setRoom, board: () => ST.board,
 };
 // what the Needs You sheet (needs.js, loaded next) draws with
-window.TTStudio = { ST, AB, h, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, workRoll, workPicture, ticketEl,
+window.TTStudio = { ST, AB, h, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl,
   refresh, call };
 setRoom(ROOMS.includes(store.get("room", "studio")) ? store.get("room", "studio") : "studio");
 if (S.path || S.doc) loadState();  // app.js loaded the state before this file defined Studio

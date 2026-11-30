@@ -9,6 +9,7 @@
 .nyVerb.k-plan { color: var(--green); }
 .nyVerb.k-choose { color: var(--vfd); }
 .nyVerb.k-unblock { color: var(--red); }
+.nyVerb.k-export, .nyVerb.k-delivered { color: var(--green); }
 
 /* ---- the Studio room's bay: one row per item ---- */
 #needsList { display: flex; flex-direction: column; gap: 4px; }
@@ -77,9 +78,11 @@
 .nyYours .changes { margin: 6px 0 0; }
 @media (max-width: 760px) { .nyHands { grid-template-columns: minmax(0, 1fr); } }
 .nyWork .rollB { min-height: 240px; }
-.nyDiff summary { cursor: pointer; font: 9.5px var(--legend); letter-spacing: var(--legend-sp); color: var(--muted); }
-.nyDiff summary:hover { color: var(--ink); }
-.nyDiff .changes { max-height: 240px; overflow: auto; }
+/* what a take changes: each line keyed to hear it there and to open it there on the Desk */
+.nyWhat .changes { max-height: 196px; overflow: auto; margin: 6px 0 0; }
+.changes li .nyGo { display: inline-flex; gap: 4px; margin-right: 8px; vertical-align: 1px; }
+.changes li .nyGo .mini { height: 18px; padding: 0 6px; }
+.changes li .nyGo [data-k="hearAt"] { min-width: 62px; justify-content: flex-start; }
 .nyHint { margin: 10px 0 0; color: var(--dim); font-size: 12px; }
 
 /* Sound: the slots, each with CHANGE */
@@ -166,3 +169,10 @@
 .tiles.hoTo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tiles.hoTo button:disabled { opacity: .45; cursor: default; }
 .hoSeats { flex-wrap: wrap; }
+
+/* the final mix: its files, where they are, and its numbers */
+.nyFiles { list-style: none; margin: 0; padding: 0; max-width: 900px; }
+.nyFiles li { display: grid; grid-template-columns: auto auto 1fr auto auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #1d2b37; }
+.nyFiles code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.nyFileGap { width: 28px; }
+.nyFinal p { margin: 0 0 6px; color: var(--ink2); font-size: 13px; white-space: pre-wrap; max-width: 760px; }
