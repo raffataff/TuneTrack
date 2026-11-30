@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-custom-hills-and-valleys",
+ "name": "Hills and Valleys",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "custom",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "rock custom"
+ ],
+ "description": "MODO DRUM kit 'Hills and Valleys' (RockCustom drums), GM mapping.",
+ "state": "modo-drum-custom-hills-and-valleys.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Custom\\Hills and Valleys.mdrp",
+ "created": "2026-11-30 15:16",
+ "role": "drums"
+}

@@ -21,7 +21,7 @@ import math
 import time
 from pathlib import Path
 
-from . import config
+from . import config, warp
 from .model import Clip, Note, Project, Track
 
 DECLICK = 0.004    # seconds: the fade either side of a cut the comp makes in audio
@@ -156,6 +156,8 @@ def split_clip(p: Project, t: Track, c: Clip, at: float) -> Clip:
                  bpm=c.bpm, pitch=c.pitch, muted=c.muted, color=c.color, lane=c.lane, rec=c.rec)
     right.notes = [Note(n.pitch, n.start - cut, n.dur, n.vel) for n in c.notes if n.start >= cut]
     right.cc = {k: [[b - cut, v] for b, v in pts if b >= cut] for k, pts in c.cc.items()}
+    if c.warp:
+        warp.split(p, c, right, cut)
     c.notes = [n for n in c.notes if n.start < cut]
     for n in c.notes:
         n.dur = min(n.dur, cut - n.start)
@@ -209,7 +211,7 @@ def _join(p: Project, t: Track) -> None:
         while i + 1 < len(clips):
             a, b = clips[i], clips[i + 1]
             flows = (a.kind == "audio" and b.kind == "audio" and a.file == b.file and a.muted == b.muted
-                     and not a.bpm and not b.bpm and a.pitch == b.pitch and a.gain_db == b.gain_db
+                     and not a.bpm and not b.bpm and not a.warp and not b.warp and a.pitch == b.pitch and a.gain_db == b.gain_db
                      and abs(a.end - b.start) < EPS
                      and abs(a.offset + tm.sec(a.end) - tm.sec(a.start) - b.offset) < 2e-4)
             if not flows:

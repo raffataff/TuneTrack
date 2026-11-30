@@ -29,9 +29,11 @@
   background: linear-gradient(#1b1e22, #141619); box-shadow: inset 0 1px 0 rgba(255,255,255,.05); }
 .ch.bus { background: linear-gradient(#1a1c23, #13151a); }
 .ch.master { width: calc(var(--chw) + 58px); background: linear-gradient(#1f1b13, #15130f); box-shadow: inset 0 1px 0 rgba(255,220,150,.07), 0 0 0 1px var(--amber-d); }
-.ch.sel { box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 0 0 1px var(--amber); }
-.ch.moved { box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 0 0 1px var(--cyan); }
-.ch.muted .fad, .ch.muted .pan { opacity: .5; }
+/* changed by the take (or since it was read): a cyan tick under the colour bar, so it never reads as picked */
+.ch.moved .chTop { box-shadow: inset 0 2px 0 var(--cyan); }
+.ch.sel { border-color: var(--amber); box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 0 0 1px var(--amber); }
+.ch.dropL { box-shadow: -4px 0 0 0 var(--amber); }  /* where a dragged strip lands */
+.ch.dropR { box-shadow: 4px 0 0 0 var(--amber); }.ch.muted .fad, .ch.muted .pan { opacity: .5; }
 .chTop { display: flex; flex-direction: column; gap: 1px; padding: 6px 7px 6px; border-top: 3px solid var(--c); background: linear-gradient(color-mix(in srgb, var(--c) 10%, transparent), transparent); }
 .chTop .kind { font: 8.5px var(--legend); letter-spacing: var(--legend-sp); text-transform: var(--legend-case); color: var(--muted); }
 .chTop .inst { font-size: 10.5px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

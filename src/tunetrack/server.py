@@ -34,8 +34,8 @@ WEB = Path(__file__).parent / "web"
 # Only what the editor UI uses. Imports, patch deletion, opening files/apps etc. stay agent/CLI-only.
 CALLABLE = {
     "audition", "automation", "cleanup", "clip_create", "clip_edit", "clip_set", "comp", "fx_add", "fx_remove", "fx_update",
-    "harmony", "hits", "library_status", "markers", "patch_capture", "picture", "plugin_params", "preview", "project_list",
-    "project_new", "project_open", "project_set", "redo", "render", "sfz_list", "synths_list", "tempo_fit",
+    "guitar_tab", "harmony", "hits", "library_status", "markers", "patch_capture", "picture", "plugin_params", "preview", "project_list",
+    "project_new", "project_open", "project_set", "redo", "render", "reveal", "sfz_list", "synths_list", "tempo_fit",
     "track_add", "track_duplicate", "track_move", "track_remove", "track_update", "undo",
 }
 
@@ -46,9 +46,11 @@ def crew_detect(refresh: bool = False) -> dict:
 
 
 def crew_usage() -> dict:
-    """Each agent app's 5-hour and weekly limits, as it last reported them."""
+    """Each agent app's 5-hour and weekly limits, as it last reported them, and what the open project's agent runs
+    used so far (project: tokens in/out and dollars, per agent app; None with no project open)."""
     cur = _current()
-    return usage.usage([str(cur)] if cur else None)
+    return {**usage.usage([str(cur)] if cur else None),
+            "project": scorecard.crew_tokens(str(cur)) if cur else None}
 
 
 def studio_view() -> dict:
@@ -117,6 +119,24 @@ def live_window(track: str, slot: str | int = "inst", take: str | None = None) -
     return livehost.window(_live_path(take), track, slot)
 
 
+def fx_params(track: str, slot: str | int, take: str | None = None, query: str | None = None) -> dict:
+    """A plugin's settings with the text each shows: from the live engine while it plays this project (what was
+    set in the plugin's window included), else from a worker that loads the device as the project has it."""
+    path = _live_path(take)
+    got = livehost.params(path, track, slot, query)
+    if got is not None:
+        return {"params": got.get("params") or [], "total": got.get("total", 0), "live": True}
+    return {**api.device_params(track, slot, project=str(path), query=query), "live": False}
+
+
+def live_param_text(track: str, slot: str | int, name: str, value: float | None = None, text: str | None = None,
+                    take: str | None = None) -> dict:
+    """What a plugin setting shows at a 0..1 value ({text}), or the value that shows a typed text ({value, text,
+    note}), asked of the live engine. {"live": False} when the engine does not play this project."""
+    got = livehost.param_text(_live_path(take), track, slot, name, value, text)
+    return {"live": False} if got is None else {**{k: got.get(k) for k in ("text", "value", "note") if k in got}, "live": True}
+
+
 def live_inputs(take: str | None = None) -> dict:
     """Open the interface's inputs and the MIDI keyboards; the state then lists them (`inputs`)."""
     return livehost.inputs(_live_path(take))
@@ -165,8 +185,29 @@ def live_record_stop() -> dict:
 
 
 def live_off() -> dict:
-    """Shut the live engine down and give the audio interface back."""
-    return livehost.off()
+    """Give the audio interface back. The engine stays loaded (unless the config's live_keep_warm is false), so
+    turning LIVE on again only reopens the interface."""
+    return livehost.off(keep=livehost.keep_warm())
+
+
+def live_warm(take: str | None = None) -> dict:
+    """Load what the Desk shows on the engine in the background, without taking the audio device, so the first
+    play does not wait for every plugin to load."""
+    return livehost.warm(_live_path(take) if _current() else None)
+
+
+def _warm_follow(srv, every: float = 2.0) -> None:
+    """Keep the engine warm on the open project: at start-up and whenever another project opens."""
+    last = None
+    while not srv.should_exit:
+        try:
+            cur = _current()
+            if cur is not None and cur != last:
+                last = cur
+                livehost.warm(cur)
+        except Exception:  # noqa: BLE001 - warming is a nicety; the first play loads anyway
+            pass
+        time.sleep(every)
 
 
 def live_state() -> dict:
@@ -254,7 +295,7 @@ STUDIO = {f.__name__: f for f in (
     studio_view, bench.seat_bench, studio.report_list, studio.report_read, review.review_draft, review.review_send,
     review.review_check, review.final_status,
     scorecard.crew_scorecard, scorecard.crew_review, scorecard.crew_history, scorecard.crew_pick,
-    live_play, live_stop, live_seek, live_loop, live_window, live_off, live_state,
+    live_play, live_stop, live_seek, live_loop, live_window, live_off, live_warm, live_state, fx_params, live_param_text,
     live_inputs, live_arm, live_click, live_keys, live_record, live_record_stop, live_devices, live_device,
     live_guide, live_mix, ui_prefs, font_list,
     gear.catalog, gear.gear_state, gear.gear_seen, gear.gear_folders, gear.gear_rescan, gear_audition,
@@ -431,9 +472,16 @@ async def call(req: Request):
     def run():
         tok = api.expected_rev.set(int(rev) if rev is not None else None)
         try:
-            return target(**args)
+            out = target(**args)
         finally:
             api.expected_rev.reset(tok)
+        if fn == "track_update" and ("mute" in args or "solo" in args):
+            # heard at once on LIVE, not after the watcher's reload
+            try:
+                livehost.audible(Path(args["project"]) if args.get("project") else _current())
+            except Exception:  # noqa: BLE001 - the reload that follows sets the same flags
+                pass
+        return out
 
     try:
         res = await run_in_threadpool(run)
@@ -697,6 +745,7 @@ def main(port: int = PORT, idle_quit: bool = False) -> None:
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     if idle_quit:
         threading.Thread(target=_idle_watch, args=(srv, time.monotonic()), daemon=True, name="idle-quit").start()
+    threading.Thread(target=_warm_follow, args=(srv,), daemon=True, name="live-warm-follow").start()
     try:
         srv.run()
     finally:

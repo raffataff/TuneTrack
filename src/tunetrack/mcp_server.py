@@ -40,6 +40,7 @@ Workflow:
 7. listen() - your ears: measures the rendered audio per section (level, brightness, who leads), which parts are
    buried or fight for one band, and probe-renders each instrument to catch silent/out-of-range pitches, transposed
    patches, slow attacks and drum notes that don't sound like their names. Fix what it flags and listen again.
+   hear(question) (when a listening model is set up) answers what measuring cannot: brief fit, generic risk, A/B.
 
 Music to picture: picture(file=<video>) reads a video (cuts, loud production sound), picture_frames(at="cuts")
 shows every shot, hits(add=[...]) marks the moments the music must catch, tempo_fit() finds the tempo that puts them
@@ -271,6 +272,7 @@ def project_set(name: str | None = None, tempo: float | None = None, key: str | 
     """Change project settings. loop: "1:1-17:1" (bar:beat range) or "off". length: end position "33:1",
     a length "32 bars", or "auto". tail: the most seconds a one-shot render may run past the end while releases and
     reverb die away (default 30); it stops 1 s after everything is 80 dB under the peak and fades (to hold silence after the end, extend length instead).
+    brief["reference_file"]: a recording (absolute or relative to the project) every listen() compares the mix with.
     target_lufs: loudness the render is normalised to (default -16; -14..-18 typical for game music). ceiling_db: true-peak-ish limiter ceiling. tempo_changes: [["17:1", 90], ...].
     eq_engine: what every builtin:eq insert runs on, same settings - "builtin", "ssl" (SSL Native Channel Strip 2:
     console colour) or "nova" (TDR Nova: clean, wide ranges). Inserts added as "eq:ssl"/"eq:nova" keep theirs."""
@@ -541,13 +543,20 @@ def notes_edit(track: str, op: str, start: Any = None, end: Any = None, low: Any
 
 
 @tool
-def clip_edit(clip: str, op: str, to: Any = None, track: str | None = None, times: int = 1, length: Any = None,
+def clip_edit(clip: Any, op: str, to: Any = None, track: str | None = None, times: int = 1, length: Any = None,
               at: Any = None, name: str | None = None, bpm: float | None = None, pitch: float | None = None,
-              project: str | None = None) -> dict:
-    """Clip ops: move(to[, track]) copy(to[, track]) duplicate(times) resize(length) split(at) delete
-    rename(name) mute unmute stretch(bpm, pitch) - audio: bpm = its own tempo, follows the song's (0 = off);
-    pitch = semitones."""
-    return api.clip_edit(clip, op, project, to, track, times, length, at, name, bpm, pitch)
+              project: str | None = None, grid: Any = None, fade: Any = None, gain_db: Any = None) -> dict:
+    """clip: id or list of ids (one undo). Ops: move/copy(to, track) duplicate(times)
+    resize(length) split(at) trim(at = new left edge) glue(list, or one clip + the next) delete rename(name)
+    mute unmute quantize(grid; MIDI notes to the song grid; audio: hits to the grid, stretched, no cuts)
+    unwarp (audio back to how it was played) slice (cut at hits) fade(fade = [in, out]
+    seconds, null keeps one) gain(gain_db) stretch(bpm, pitch) -
+    audio: bpm = its own tempo, follows the song's (0 = off); pitch = semitones."""
+    fi, fo = (list(fade) + [None, None])[:2] if isinstance(fade, (list, tuple)) else (fade, None)
+    more = dict(grid=grid, fade_in=fi, fade_out=fo, gain_db=gain_db, markers=[] if op == "unwarp" else None)
+    op = {"quantize_hits": "quantize", "unwarp": "warp"}.get(op, op)
+    return api.clip_edit(clip, op, project, to, track, times, length, at, name, bpm, pitch,
+                         **{k: v for k, v in more.items() if v is not None})  # unset: api's defaults
 
 
 @tool
@@ -655,14 +664,15 @@ def patch_capture(plugin: str, name: str, tags: list[str] | None = None, descrip
 @tool
 def patch_import(plugin: str, preset_file: str, name: str, tags: list[str] | None = None, description: str = "",
                  role: str | None = None) -> dict:
-    """Create a patch headlessly from a .vstpreset/.fxp file for that plugin."""
+    """Create a patch headlessly from a .vstpreset/.fxp file for that plugin, or a MODO DRUM kit (.mdrp)."""
     return api.patch_import(plugin, preset_file, name, tags, description, role)
 
 
 @tool
 def patch_import_folder(plugin: str, folder: str, tags: list[str] | None = None, role: str | None = None) -> dict:
-    """Create patches headlessly from every .vstpreset/.fxp in a folder (subfolders included; each subfolder name
-    becomes a tag). Returns the imported patch ids and any per-file errors."""
+    """Create patches headlessly from every .vstpreset/.fxp (or MODO DRUM .mdrp kit) in a folder (subfolders
+    included; each subfolder name becomes a tag). Returns the imported patch ids, per-file errors, and MODO kits
+    skipped because their sound pack isn't installed."""
     return api.patch_import_folder(plugin, folder, tags, role)
 
 
@@ -799,11 +809,30 @@ def listen(reference: str | None = None, probe: bool = True, section_bars: int |
     verify: bars where a track has notes but no sound, and a probe render of every pitch each track uses (tracks:
     limit it to these): pitches that are silent or much quieter (out of range), slow attacks, instruments sounding
     transposed, and what each drum note really sounds like (kick/snare/hat/cymbal/click) vs its name.
-    reference: path to a recording to compare loudness, loudness range, crest, band balance, brightness, width.
+    dynamics: per track as delivered, while it plays: lufs, crest_db (peak over RMS; drums under 8 are squashed),
+    range_lu, and jumps (bars where a part leaps out of its own level). leads: the tracks masking holds on top.
+    reference: path to a recording to compare loudness, loudness range, crest, band balance, brightness, width
+    (default: the brief's reference_file).
     start/end ("13:1", "25:1"; end "24" includes bar 24) or a marker section: sections, bar_lufs and masking for
     those bars only. To look
     closely at a few bars, pass the range with section_bars=1 instead of asking for a block per bar of the song."""
     return api.listen(project, reference, probe, section_bars, tracks, start, end, section)
+
+
+@tool
+def hear(question: str, start: Any = None, end: Any = None, section: str | None = None,
+         compare: list[str] | None = None, file: str | None = None, votes: int = 1,
+         project: str | None = None) -> dict:
+    """A listening model's ears on the mix, for what measuring cannot settle: does it fit the brief, does it sound
+    generic, does the drop land, which version is better. Ask one pointed question ("Does the B section lift
+    after the A? What holds it back?"). Returns verdict, fits_brief and generic_risk (0-10), problems with times
+    (m:ss from the clip start) and fixes, strongest_moment, answer.
+    start/end or section: those bars only (shorter is cheaper and sharper; up to 3 minutes).
+    compare: takes ("tk2", "session") or audio files, heard as B, C... over the same bars -> winner and why.
+    votes 2-3: ask again and keep what repeats, for a verdict that decides a take.
+    It hears 16 kHz mono: nothing above 8 kHz, no stereo, and its tempo/key/timing claims are guesses - listen()
+    and score() are the facts. Costs money per call: after listen(), not instead of it."""
+    return api.hear(question, start, end, section, compare, file, votes, project)
 
 
 @tool

@@ -113,7 +113,7 @@ On `main`.
 |---|---|
 | `src/tunetrack/roles.py` | The nine seats; tool groups; `tools_for(seat)`. |
 | `src/tunetrack/studio.py` | The board, in `<session>/studio/state.json` + `events.jsonl`: seats and occupants, tasks with dependencies, messages (talkback), attention items (Needs You), activity log. `me()` / `seat_join()` say which seat a process speaks for (`TUNETRACK_SEAT`, else the user). |
-| `src/tunetrack/takes.py` | Takes in `<session>/takes/<id>/` (`project.json`, `base.json`, `take.json`); `merge()` (three-way), `changes()` (readable diff), `take_new / use / diff / sync / submit / accept / reject / discard`, `take_pending()`: every take whose work is not in the session, with where it stands and whether anyone is dealing with it, and `take_cleanup()`: deletes the folders of accepted and closed takes (the user only; lists unless told to delete). |
+| `src/tunetrack/takes.py` | Takes in `<session>/takes/<id>/` (`project.json`, `base.json`, `take.json`); `merge()` (three-way), `changes()` (readable diff), `take_new / use / diff / sync / submit / accept / reject / discard`, `take_pending()`: every take whose work is not in the session, with where it stands and whether anyone is dealing with it, and `take_cleanup()`: deletes the files of accepted and closed takes but keeps their `take.json` record (the user only; lists unless told to delete); accepting or discarding a take also cleans the ones that ended over `AUTO_CLEAN_DAYS` (1) ago. |
 | `src/tunetrack/crew/detect.py` | Finds Claude Code, Codex and Kilo CLIs and their models; cached in `library/agents.json`. |
 | `src/tunetrack/crew/runners.py` | Launches an agent CLI headless (`Launch` → `Run`), normalises its event stream. Runners: `claude`, `codex`, `kilo`, and `script` (a Python file standing in for a model, for tests). |
 | `src/tunetrack/crew/briefs.py` | What a launched agent is told: seat instructions, the Producer playbook, the Mix stopping rule, the seat's craft text, and the task message. |
@@ -611,7 +611,7 @@ Known gaps and risks:
   SDK writes every optional parameter as `anyOf [type, null]` with `default: null`; collapsing that would halve the
   schemas again (to 16,200 characters for all tools) but a client that checks arguments against the listed schema
   would then refuse an explicit null, so it needs one live run per runner (Claude, Codex, Kilo) first.
-- Takes are deleted only by `tunetrack takes clean --yes` (or `takes.take_cleanup`); nothing runs it on its own.
+- Finished takes are cleaned (everything but `take.json`) by `tunetrack takes clean --yes` / `takes.take_cleanup`, and on their own a day after they end, when the next take is accepted or discarded.
 - Tool lists per seat are coarse (`track_update` covers both fader and instrument). The real guard is the
   out-of-department flag at `take_diff`.
 - Kilo has no strict mode: MCP servers in the owner's own `kilo.jsonc` would also load (it has none today).
@@ -1057,8 +1057,10 @@ installed for their user) as display fonts. All of that is the second cut, below
   the Desk (taking the engine back), and the tag reads `LIVE · GEAR AUDITION`.
   Fixed on the way: `gear_seen(ids)` before the first look marked everything else new; `gear_folders(remove=)`
   did not expand `~`; the watcher rewrote `gear.json` every 15 s.
-- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Ten sheets: chiptune, lofi,
-  orchestral, epic (hybrid battle), synthwave, cozy, ambient, horror, electronic, playful. Each has a front matter
+- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Twenty-three sheets: chiptune, lofi,
+  orchestral, epic (hybrid battle), synthwave, cozy, ambient, horror, electronic, playful, rock, metal, jazz,
+  hiphop, celtic, western, eastasian, funk, pop, latin, reggae, blues, anime (the last thirteen
+  added 2026-11-29). Each has a front matter
   (title, the genre words that pick it, one line about it) and a few lines per seat. `briefs.system(style=)` adds
   the seat's section after its craft text; the floor reads the session's style at each launch (`Floor._style`).
   The style is `brief.style` when set (`project_set(brief={"style": ...})`, checked against the sheets; "none"
@@ -1259,6 +1261,51 @@ have check it, said in the audition note; signed, so Co-Producer does not stop t
 THE SONG NOW. Handing over a version that replaces a seat's take takes over its task and discards theirs (its stop
 closes with it). `tests/test_hands_on.py`. Checked in the browser (`output/_preview/handson_check.py`, port 7389): both
 paths, the sheet, the tags. Not tried by the owner or with a real crew.
+
+**Guitar tab** (2026-11-29, uncommitted on `main`). The owner wanted MIDI parts as guitar tab to play or record on
+their guitar. The Desk's bottom panel has a TAB tab (`web/tab.js`/`.css`): parts are added from a MIDI clip's or
+track's right-click (Guitar tab) or + PART, listed as chips (× removes; click: octave up/down/fit), each drawn as its
+own staff on the song's timeline with bar numbers and the chord track above, the playhead, notes sounding now lit,
+hand-position marks (5fr) and FOLLOW scrolling while playing; click sets the playhead, Ctrl+wheel zooms. TUNING
+(standard, drop D, E♭, D, drop C, DADGAD, open G/D, 7-string, 4/5-string bass), CAPO, COMBINE (all parts on one
+guitar) and COPY TEXT (plain-text tab). Picking an audio track with the piano roll in front brings the tab up; picking
+a MIDI track puts the roll back if the switch was automatic. Choices are kept per project in the browser, not in the
+song. The fretting is `tab.py` (`api.guitar_tab`, UI-only, no MCP tool): a Viterbi over (fingering, hand position)
+per note group: stretch, skipped strings, position, shifts (cheaper with more time) and cutting off ringing strings;
+out-of-reach parts move by octaves (whole part, then note by note, shown purple). `tests/test_tab.py`. Checked in the
+browser (`output/_preview/tab_check.py`, port 7389). Not tried by the owner.
+
+**Desk edit tools (2026-11-30, uncommitted).** The owner asked for the editing tools of a professional DAW. Built:
+a tool palette on the Desk bar with Cubase's keys (1 pointer, 3 scissors, 4 glue, 5 eraser, 7 mute, 8 pencil), multi-
+clip picking (Ctrl/Shift-click, box on empty lane space; moves, Alt-copies, deletes, mutes as one undo step), left-edge
+trim (audio offset follows), audio fade-in/out knobs and a volume knob along a clip's top edge (fades drawn), Q
+quantize with a settings pop (grid, strength, swing, lengths, hit sensitivity): MIDI notes go to the song's grid;
+audio was first cut at its hits and each slice moved (replaced the same day by hit markers, below; spectral-flux
+onsets, numpy, are still used to find the hits and by "Cut at hits").
+Alt+X split at playhead, G glue, M mute, Ctrl+C/V clips (by offset) and notes. Auto-punch: `Project.punch` (red flags
+on the ruler; I/O at the playhead, Alt-drag, drag a flag, ruler menu); PUNCH records between them (else the loop).
+Piano roll: select / draw / erase / split / glue tools, box select without a modifier, double-click adds, FUNCTIONS
+menu (quantize starts/lengths, legato, fixed length, overlaps, humanize, velocity, transpose, reverse, select), and the
+picked notes survive a save. Code: `clipedit.py` (+ `api.clip_edit` takes a list), `web/tools.js`/`.css`, the canvas
+work in `app.js`, `tests/test_clipedit.py`. The agents' `clip_edit` got trim, glue, quantize, slice,
+fade (`fade=[in, out]`), gain; `punch` is UI-only (agents don't record). Checked by synthetic events in the pane
+(`output/_preview/tools_check.py`, port 7389). Not tried by the owner; not tried with LIVE recording through punch.
+
+**Hit (warp) markers (2026-11-30, uncommitted).** The owner disliked audio quantize cutting clips and asked for
+Cubase/Reason-style hit markers that stretch the audio. `Clip.warp = [[file second, beat in clip], ...]` (`warp.py`):
+the file runs straight between pins (song seconds for a clip at its own speed, beats for one following the tempo),
+at its own speed after the last one. Audio quantize now finds hits, pins each and moves it toward the grid (no cuts);
+the first hit moves the clip's start so the audio before it is never stretched. Split, trim, resize, glue, copy and
+`stretch(bpm)` keep the markers (a pin is added where an edge cuts a stretched piece). Rendering (`engine._time_stretch`
+via `warp.plan`): each piece between pins is stretched by Rubber Band on its own with context either side; the piece
+before a hit gets silence after it (not the hit: it smeared a copy in, up to +24 dB before hits) and the crossfade into
+a hit is 1 ms, ending 0.25 ms before it; other seams use a correlation-compensated crossfade (dips on a held tone at
+±40 ms moves went 0.9 → 0.35 dB). Stretched pieces are cached in memory, so moving one marker stretches two pieces
+(~0.13 s). Measured on a sampled kit played ±30 ms loose (`output/_preview/warp_real.py`): hits land 0.6 ms off the
+grid on average, attacks within 0.9 dB (worst 2.4) of the same pattern played on the grid. Desk (`web/warp.js`):
+markers along an audio clip's bottom edge, drag (grid; Alt free) with the waveform following, click to add,
+Shift-click / double-click to remove, the stretch shown amber past ±15% and red past ±40%; clip menu: find markers,
+clear them, remove one. Agents: `clip_edit` quantize on audio, `unwarp`. Not heard by the owner yet.
 
 Left:
 

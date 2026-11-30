@@ -242,7 +242,10 @@
 .vp { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .vpList { overflow: auto; padding: 14px 16px 20px; }
 .vpList .params { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 6px 18px; }
-.vpList .param { grid-template-columns: 110px minmax(0, 1fr) 64px; }
+.vpList .param { grid-template-columns: 110px minmax(0, 1fr) 84px; }
+.vpList .param .v, .vpList .vpIn { min-height: 0; padding: 2px 4px; font: inherit; font-size: 11.5px; text-align: right; color: var(--muted); background: none; border: 1px solid transparent; border-radius: var(--r); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.vpList .param .v:hover, .vpList .param .v:focus-visible { color: var(--ink); border-color: var(--line3); }
+.vpList .vpIn { width: 100%; color: inherit; background: var(--well); border-color: #000; }
 .vpList .param > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1440px) { .atPick .pl { grid-template-columns: minmax(0, 1fr) 250px; } .atPick .plFacets { display: none; } }
 .at:not(.solo) .atKinds { grid-template-columns: repeat(3, minmax(0, 1fr)); }

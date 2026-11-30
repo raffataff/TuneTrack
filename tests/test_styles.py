@@ -9,7 +9,8 @@ from tunetrack.crew import briefs, floor
 
 def test_every_sheet_has_a_title_genre_words_and_only_real_seats():
     all_ = styles.styles()
-    assert {"chiptune", "lofi", "orchestral", "epic", "synthwave", "electronic"} <= set(all_)
+    assert {"chiptune", "lofi", "orchestral", "epic", "synthwave", "electronic", "rock", "metal", "jazz",
+            "hiphop", "celtic", "western", "eastasian", "funk", "pop", "latin", "reggae", "blues", "anime"} <= set(all_)
     for name, s in all_.items():
         assert s["title"] and s["about"] and s["match"], name
         assert set(s["sections"]) <= set(roles.ORDER), (name, set(s["sections"]) - set(roles.ORDER))
@@ -35,6 +36,17 @@ def test_the_producers_craft_lists_every_style():
     ("Orchestral fantasy", "orchestral"), ("epic orchestral battle", "epic"), ("dark synthwave", "synthwave"),
     ("dark ambient", "ambient"), ("cozy village", "cozy"), ("drum and bass", "electronic"),
     ("survival horror", "horror"), ("quirky puzzle", "playful"), ("polka", None), ("", None),
+    ("hard rock", "rock"), ("pop punk", "rock"), ("thrash metal", "metal"), ("doom", "metal"),
+    ("big band swing", "jazz"), ("dark jazz noir", "jazz"), ("bossa nova", "jazz"), ("boom bap", "hiphop"),
+    ("dark trap", "hiphop"), ("cyberpunk", "synthwave"), ("beat em up", None),
+    ("medieval tavern", "celtic"), ("irish jig", "celtic"), ("spaghetti western", "western"), ("bluegrass", "western"),
+    ("feudal japan samurai", "eastasian"), ("wuxia", "eastasian"), ("disco", "funk"), ("g-funk", "hiphop"),
+    ("k-pop", "pop"), ("pop punk", "rock"), ("dance pop", "pop"), ("jazz ballad", "jazz"),
+    ("salsa", "latin"), ("reggaeton", "latin"), ("bossa nova", "jazz"), ("latin jazz", "jazz"), ("tango", "latin"),
+    ("roots reggae", "reggae"), ("ska punk", "reggae"), ("dubstep", "electronic"), ("12 bar blues", "blues"),
+    ("blues rock", "blues"), ("boogie woogie", "blues"), ("disco boogie", "funk"),
+    ("anime opening", "anime"), ("j-pop", "anime"), ("japanese city pop", "anime"), ("jrpg battle", "anime"),
+    ("k-pop", "pop"), ("feudal japan", "eastasian"),
 ])
 def test_the_genre_picks_a_style(genre, style):
     assert styles.pick({"genre": genre}) == style

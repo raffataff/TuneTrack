@@ -1,11 +1,36 @@
 #include "Session.h"
 
+#include "Foreground.h"
 #include "Params.h"
 
 namespace tt
 {
+// Counts the changes a plugin makes to its own settings (a knob turned in its window). The host setting a value
+// (the spec, automation) does not come through here. Called on any thread.
+struct ParamWatch : juce::AudioProcessorListener
+{
+    std::atomic<int> gen { 0 };
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++gen; }
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override
+    {
+        if (d.parameterInfoChanged || d.programChanged || d.nonParameterStateChanged)
+            ++gen;
+    }
+};
+
 namespace
 {
+// What makes a hosted plugin the same device from one spec to the next: the plugin and the state it was given.
+// Its settings are not part of it: they are set on the instance as they change.
+juce::String vst3Identity (const juce::String& path, const juce::String& shell, const juce::String& state, bool instrument, bool keyed)
+{
+    juce::String id = "vst3|" + path + "|" + shell + "|" + state + "|";
+    if (state.isNotEmpty())
+        id << juce::File (state).getLastModificationTime().toMilliseconds();
+    id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "");
+    return id;
+}
+
 // How long a plugin gets to finish loading after it was handed a saved state (HALion loads its samples from
 // message-thread callbacks). The offline worker waits 2 s for its one plugin; here every plugin of the session
 // loads at once, so each new one adds to the wait. TT_SETTLE_MS / TT_SETTLE_EACH_MS override.
@@ -79,21 +104,12 @@ private:
     std::map<juce::uint32, int> memo;
 };
 
-juce::String paramKeys (const juce::var& params)
-{
-    juce::StringArray keys;
-    if (auto* o = params.getDynamicObject())
-        for (auto& kv : o->getProperties())
-            keys.add (kv.name.toString());
-    keys.sort (false);
-    return keys.joinIntoString (",");
-}
 }  // namespace
 
 class Session::EditorWindow : public juce::DocumentWindow
 {
 public:
-    EditorWindow (const juce::String& title, juce::AudioProcessorEditor* editor, std::function<void()> closed)
+    EditorWindow (const juce::String& title, juce::AudioProcessorEditor* editor, std::function<void (EditorWindow*)> closed)
         : juce::DocumentWindow (title, juce::Colours::black, juce::DocumentWindow::closeButton), onClose (std::move (closed))
     {
         setUsingNativeTitleBar (true);
@@ -101,13 +117,20 @@ public:
         setResizable (editor->isResizable(), false);
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
-        toFront (true);
+        raise();
     }
 
-    void closeButtonPressed() override { onClose(); }
+    // in front of the page that asked for it, which Windows would otherwise keep in front
+    void raise()
+    {
+        toFront (true);
+        bringToFront (getWindowHandle());
+    }
+
+    void closeButtonPressed() override { onClose (this); }
 
 private:
-    std::function<void()> onClose;
+    std::function<void (EditorWindow*)> onClose;
 };
 
 Session::Session (Transport& t) : transport (t)
@@ -144,6 +167,8 @@ bool Session::describe (const juce::String& path, const juce::File& out)
 Session::~Session()
 {
     editors.clear();
+    for (auto& [key, s] : slots)
+        dropWatch (s);
     schedule.set (nullptr);
     autos.set (nullptr);
     graph.clear();
@@ -307,6 +332,7 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
 {
     auto* proc = s.node->getProcessor();
     s.staticValues.clear();
+    std::set<int> now;
     if (auto* o = params.getDynamicObject())
         for (auto& kv : o->getProperties())
         {
@@ -318,6 +344,9 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
                 continue;
             }
             auto* p = proc->getParameters()[idx];
+            now.insert (idx);
+            if (s.preParams.count (idx) == 0)
+                s.preParams[idx] = p->getValue();
             if (kv.value.isString())
             {
                 const float v = valueForText (*p, kv.value.toString(), note, error);
@@ -337,6 +366,16 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
                 s.staticValues[idx] = p->getValue();
             }
         }
+    // a setting the spec no longer gives goes back to what it was before the spec set it
+    for (auto it = s.preParams.begin(); it != s.preParams.end();)
+        if (now.count (it->first) == 0)
+        {
+            if (auto* p = proc->getParameters()[it->first])
+                p->setValue (it->second);
+            it = s.preParams.erase (it);
+        }
+        else
+            ++it;
     s.applied = juce::JSON::toString (params, true);
 }
 
@@ -488,14 +527,22 @@ Session::Slot* Session::device (const juce::String& owner, const juce::String& r
     if (type == "vst3")
     {
         const auto state = str (dev, "state");
-        juce::String id = "vst3|" + str (dev, "path") + "|" + str (dev, "shell") + "|" + state + "|";
-        if (state.isNotEmpty())
-            id << juce::File (state).getLastModificationTime().toMilliseconds();
-        id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "") << "|" << paramKeys (params);
-        auto* s = take (owner, id, ref, [&] (juce::String& e) { return loadPlugin (dev, instrument, keyed, e); });
+        const auto keyHead = owner + "|" + (building != &graph ? "lane|" : "");
+        auto* s = take (owner, vst3Identity (str (dev, "path"), str (dev, "shell"), state, instrument, keyed), ref,
+                        [&] (juce::String& e) { return loadPlugin (dev, instrument, keyed, e); });
         if (s == nullptr)
             return nullptr;
         s->plugin = true;
+        s->keyHead = keyHead;
+        s->path = str (dev, "path");
+        s->shell = str (dev, "shell");
+        s->instrument = instrument;
+        s->keyed = keyed;
+        if (s->watch == nullptr)
+        {
+            s->watch = std::make_shared<ParamWatch>();
+            s->node->getProcessor()->addListener (s->watch.get());
+        }
         s->autoSpec = dev["auto"];
         if (s->fresh && state.isNotEmpty())
         {
@@ -915,6 +962,7 @@ juce::var Session::apply (const juce::var& spec)
     for (auto& [key, s] : slots)
     {
         editors.erase (key);
+        dropWatch (s);
         s.in->removeNode (s.node.get(), Graph::UpdateKind::none);
         changed.insert (s.in);
     }
@@ -1126,6 +1174,8 @@ juce::String Session::mix (const juce::var& changes)
                 if (p->panAuto.empty()) p->pan = pan;
                 else p->panTrim = pan - p->pan;
             }
+            if (c.hasProperty ("on"))
+                p->on = (bool) c["on"];  // mute / solo: the fader ramps it in or out over one block
             f->publish (p);
         }
     return problems;
@@ -1214,6 +1264,13 @@ Session::Slot* Session::findRef (const juce::String& ref)
     return nullptr;
 }
 
+void Session::dropWatch (Slot& s)
+{
+    if (s.watch != nullptr && s.node != nullptr)
+        s.node->getProcessor()->removeListener (s.watch.get());
+    s.watch.reset();
+}
+
 juce::String Session::openEditor (const juce::String& ref)
 {
     for (auto& [key, s] : slots)
@@ -1221,17 +1278,31 @@ juce::String Session::openEditor (const juce::String& ref)
         {
             if (auto it = editors.find (key); it != editors.end())
             {
-                it->second->toFront (true);
+                it->second->raise();
                 return {};
             }
             auto* proc = s.node->getProcessor();
             auto* ed = proc->hasEditor() ? proc->createEditorIfNeeded() : nullptr;
             if (ed == nullptr)
                 return ref + " has no window";
-            const auto k = key;
-            editors[key] = std::make_unique<EditorWindow> (proc->getName() + "  (" + ref + ")", ed, [this, k]
+            if (! s.windowed && s.watch != nullptr)
+                s.savedGen = s.watch->gen.load();  // what loading did is not an edit
+            s.windowed = true;
+            editors[key] = std::make_unique<EditorWindow> (proc->getName() + "  (" + ref + ")", ed, [this] (EditorWindow* w)
             {
-                juce::MessageManager::callAsync ([this, k] { editors.erase (k); });
+                juce::MessageManager::callAsync ([this, w]
+                {
+                    // found by the window, not its key: adopt() may have moved it to another key
+                    for (auto it = editors.begin(); it != editors.end(); ++it)
+                        if (it->second.get() == w)
+                        {
+                            if (auto si = slots.find (it->first); si != slots.end())
+                                if (auto& sl = si->second; sl.watch == nullptr || sl.watch->gen.load() == sl.savedGen)
+                                    sl.windowed = false;  // nothing left to save
+                            editors.erase (it);
+                            break;
+                        }
+                });
             });
             return {};
         }
@@ -1251,6 +1322,114 @@ juce::String Session::saveState (const juce::String& ref, const juce::File& to)
         return ref + " has no state to save";
     to.getParentDirectory().createDirectory();
     return to.replaceWithData (data.getData(), data.getSize()) ? juce::String() : "could not write " + to.getFullPathName();
+}
+
+juce::String Session::listParams (const juce::String& ref, const juce::String& query, juce::Array<juce::var>& out)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    const auto q = query.trim().toLowerCase();
+    auto& params = s->node->getProcessor()->getParameters();
+    for (int i = 0; i < params.size(); ++i)
+    {
+        auto* p = params[i];
+        const auto name = p->getName (512);
+        if (name.startsWith ("MIDI CC ") || (q.isNotEmpty() && ! name.toLowerCase().contains (q)))
+            continue;
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("index", i);
+        o->setProperty ("name", name);
+        o->setProperty ("value", std::round (p->getValue() * 10000.0) / 10000.0);
+        o->setProperty ("text", p->getCurrentValueAsText());
+        if (const int steps = p->getNumSteps(); p->isDiscrete() || (steps > 1 && steps < 1000))
+            o->setProperty ("steps", steps);
+        if (const auto label = p->getLabel(); label.isNotEmpty())
+            o->setProperty ("label", label);
+        out.add (juce::var (o));
+    }
+    return {};
+}
+
+juce::String Session::paramText (const juce::String& ref, const juce::String& name, float value, juce::String& text)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    juce::String error;
+    auto* proc = s->node->getProcessor();
+    const int idx = findParam (*proc, name, error);
+    if (idx < 0)
+        return error;
+    text = proc->getParameters()[idx]->getText (juce::jlimit (0.0f, 1.0f, value), 512).trim();
+    return {};
+}
+
+juce::String Session::paramValue (const juce::String& ref, const juce::String& name, const juce::String& text, float& value, juce::String& note)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    juce::String error;
+    auto* proc = s->node->getProcessor();
+    const int idx = findParam (*proc, name, error);
+    if (idx < 0)
+        return error;
+    value = valueForText (*proc->getParameters()[idx], text, note, error, false);
+    return value < 0.0f ? error : juce::String();
+}
+
+juce::var Session::windowEdits() const
+{
+    auto* o = new juce::DynamicObject();
+    for (auto& [key, s] : slots)
+        if (s.windowed && s.watch != nullptr)
+            o->setProperty (juce::Identifier (s.ref),
+                            juce::var (juce::Array<juce::var> { s.watch->gen.load(), s.savedGen, editors.count (key) > 0 }));
+    return juce::var (o);
+}
+
+juce::String Session::adopt (const juce::String& ref, const juce::File& file, const juce::String& stateName, const juce::var& params)
+{
+    auto at = slots.end();
+    for (auto it = slots.begin(); it != slots.end(); ++it)
+        if (it->second.ref == ref)
+            at = it;
+    if (at == slots.end() || ! at->second.plugin)
+        return "no plugin loaded at " + ref;
+    auto& s = at->second;
+    // read the count first: an edit made while the state is written is saved by the next adopt
+    const int gen = s.watch != nullptr ? s.watch->gen.load() : 0;
+    if (auto err = saveState (ref, file); err.isNotEmpty())
+        return err;
+    const auto oldKey = at->first;
+    const auto newKey = s.keyHead + vst3Identity (s.path, s.shell, stateName, s.instrument, s.keyed) + "#0";
+    if (newKey != oldKey)
+    {
+        if (slots.count (newKey) > 0)
+            return "another device is already loaded as " + stateName;
+        auto moved = slots.extract (oldKey);
+        moved.key() = newKey;
+        moved.mapped().key = newKey;
+        slots.insert (std::move (moved));
+        if (auto ed = editors.extract (oldKey); ! ed.empty())
+        {
+            ed.key() = newKey;
+            editors.insert (std::move (ed));
+        }
+        for (auto& w : probeWants)
+            if (w.slot == oldKey)
+                w.slot = newKey;
+    }
+    auto& now = slots.at (newKey);
+    // its settings are in the state now: the spec that follows gives these, and none goes back to an old value
+    now.applied = juce::JSON::toString (params, true);
+    now.preParams.clear();
+    now.staticValues.clear();
+    now.savedGen = gen;
+    if (editors.count (newKey) == 0 && (now.watch == nullptr || now.watch->gen.load() == gen))
+        now.windowed = false;
+    return {};
 }
 
 }  // namespace tt

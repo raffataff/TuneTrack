@@ -79,7 +79,45 @@ def test_muted_and_soloed_tracks_stay_loaded_but_silent(proj):
     spec, _ = live.build_spec(api.load())
     by = {t["name"]: t for t in spec["tracks"]}
     assert by["Kick"]["on"] is False and by["Kick"]["source"] is not None
-    assert by["Audio"]["on"] is True and by["Harp"]["on"] is False and by["Harp"]["source"] is None
+    assert by["Audio"]["on"] is True and by["Harp"]["on"] is False and by["Harp"]["source"] is not None
+    api.track_update("Audio", solo=False)
+    spec2, _ = live.build_spec(api.load())
+    # un-soloing changes nothing but the fader flags: no instrument is loaded again
+    strip = lambda t: {k: v for k, v in t.items() if k != "on"}  # noqa: E731
+    assert [strip(t) for t in spec2["tracks"]] == [strip(t) for t in spec["tracks"]]
+    assert {t["name"]: t["on"] for t in spec2["tracks"]}["Harp"] is True
+
+
+@pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
+def test_solo_switches_strips_at_once_and_reloads_nothing(proj, tmp_path, monkeypatch):
+    import soundfile as sf
+    from tunetrack import livehost
+
+    def against_offline(name):
+        p = api.load()
+        r = engine.Renderer(p)
+        r.run()
+        player.engine.render(tmp_path / name, r.n)
+        got, _ = sf.read(str(tmp_path / name), dtype="float32", always_2d=True)
+        return live.compare(r.master, got.T, r.sr)["residual_db"]
+
+    player = live.Player(proj.path, no_device=True)
+    monkeypatch.setattr(livehost, "_player", player)
+    monkeypatch.setattr(livehost, "_view", proj.path)
+    try:
+        nodes = player.loaded["nodes"]
+        api.track_update("Harp", solo=True)
+        assert livehost.audible(proj.path) == {"live": True}   # the flags, before any reload
+        assert against_offline("solo.wav") < -60
+        res = player.sync()
+        assert res["nodes"] == nodes and not res["warnings"]   # every instrument stayed loaded
+        api.track_update("Harp", solo=False)
+        api.track_update("Kick", mute=True)
+        livehost.audible(proj.path)
+        assert against_offline("unsolo.wav") < -60
+        assert player.sync()["nodes"] == nodes
+    finally:
+        player.close()
 
 
 @pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
@@ -149,6 +187,30 @@ def test_the_editor_server_hosts_one_engine_that_follows_the_desk(proj, monkeypa
         assert server.live_stop()["playing"] is False
     finally:
         assert server.live_off()["on"] is False
+        livehost.off()
+
+
+@pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
+def test_the_engine_is_loaded_ahead_and_stays_loaded_while_live_is_off(proj, monkeypatch):
+    import time
+    from tunetrack import livehost, server
+    monkeypatch.setattr(livehost, "NO_DEVICE", True)
+    try:
+        server.live_warm()                                 # what the app does at start-up: load, no audio device
+        for _ in range(300):
+            st = server.live_state()
+            if st["warm"] and not st["loading"]:
+                break
+            time.sleep(0.1)
+        assert st["warm"] and not st["on"] and not st["error"] and st["view"] == str(proj.path)
+        pid = livehost._player.engine.proc.pid
+        assert server.live_play(beat=0.0)["on"] and livehost._player.engine.proc.pid == pid  # nothing reloaded
+        st = server.live_off()                             # LIVE off: the device goes, the plugins stay
+        assert st["on"] is False and st["warm"] is True and livehost._player.engine.alive()
+        assert server.live_play(beat=0.0)["on"] and livehost._player.engine.proc.pid == pid
+    finally:
+        livehost.off()
+    assert server.live_state()["warm"] is False and livehost._player is None
 
 
 def test_a_master_insert_window_names_the_engines_master_slot(proj, monkeypatch):

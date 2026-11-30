@@ -222,8 +222,19 @@ def capture(plugin: str, name: str, tags: list[str] | None = None, description: 
 
 def import_preset(plugin: str, preset_file: str, name: str, tags: list[str] | None = None, description: str = "",
                   pid: str | None = None, extra: dict | None = None) -> dict:
-    """Load a .vstpreset (or .fxp) into the plugin headlessly and store the resulting state as a patch."""
+    """Load a .vstpreset (or .fxp, or a MODO DRUM .mdrp kit) into the plugin headlessly and store the resulting
+    state as a patch."""
     entry = resolve(plugin)
+    if preset_file.lower().endswith(".mdrp"):
+        from . import modo
+        model = modo.kit_model(preset_file)
+        missing = modo.missing_models(preset_file)
+        if missing:
+            raise FileNotFoundError(f"MODO DRUM kit '{name}' needs pack(s) not installed: {', '.join(missing)}")
+        tags = list(dict.fromkeys([*(tags or []), "drums", "kit", "acoustic", "modo drum",
+                                   re.sub(r"(?<=[a-z])(?=[A-Z])", " ", model).lower()]))
+        description = description or f"MODO DRUM kit '{name}' ({model} drums), GM mapping."
+        extra = {"role": "drums", **(extra or {})}
     pid = pid or slug(f"{entry['name']} {name}")
     out = config.PATCH_DIR / f"{pid}.state"
     config.PATCH_DIR.mkdir(parents=True, exist_ok=True)
@@ -241,14 +252,20 @@ def import_preset(plugin: str, preset_file: str, name: str, tags: list[str] | No
 
 
 def import_folder(plugin: str, folder: str, tags: list[str] | None = None, role: str | None = None) -> dict:
-    """Import every .vstpreset/.fxp under a folder (subfolders included). Each subfolder name becomes a tag and
-    part of the patch id, so presets with the same name in different subfolders don't overwrite each other."""
+    """Import every .vstpreset/.fxp (or MODO DRUM .mdrp) under a folder (subfolders included). Each subfolder name
+    becomes a tag and part of the patch id, so presets with the same name in different subfolders don't overwrite
+    each other. MODO kits whose sound pack isn't installed are listed under "skipped"."""
     root = Path(folder)
     if not root.is_dir():
         raise NotADirectoryError(f"No folder {folder!r}.")
-    files = sorted(f for f in root.rglob("*") if f.suffix.lower() in (".vstpreset", ".fxp"))
+    files = sorted(f for f in root.rglob("*") if f.suffix.lower() in (".vstpreset", ".fxp", ".mdrp"))
     if not files:
-        raise FileNotFoundError(f"No .vstpreset or .fxp files under {folder!r}.")
+        raise FileNotFoundError(f"No .vstpreset, .fxp or .mdrp files under {folder!r}.")
+    skipped = []
+    if any(f.suffix.lower() == ".mdrp" for f in files):
+        from . import modo
+        skipped = [f for f in files if f.suffix.lower() == ".mdrp" and not modo.is_installed(f)]
+        files = [f for f in files if f not in skipped]
     entry = resolve(plugin)
     patches, errors = [], []
     for f in files:
@@ -261,7 +278,10 @@ def import_folder(plugin: str, folder: str, tags: list[str] | None = None, role:
                                          extra={"role": role} if role else None))
         except Exception as e:  # noqa: BLE001 - keep going; report each failure
             errors.append({"file": str(rel), "error": f"{type(e).__name__}: {e}"})
-    return {"imported": [p["id"] for p in patches], "errors": errors}
+    out = {"imported": [p["id"] for p in patches], "errors": errors}
+    if skipped:
+        out["skipped"] = [f"{f.relative_to(root)} (needs {', '.join(modo.missing_models(f))})" for f in skipped]
+    return out
 
 
 def delete_patch(pid: str) -> None:

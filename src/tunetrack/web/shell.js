@@ -76,7 +76,7 @@
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   // The window is a piece of rack gear: a faceplate, a tab strip, and modules (rack.css .su) that each carry a
   // legend with a lamp (lit when off the factory setting), a switch, fader or picker, and a readout of what it does.
-  const SECTIONS = [["appearance", "Appearance"], ["colours", "Seat colours"], ["layout", "Layout"], ["fonts", "Type"]];
+  const SECTIONS = [["appearance", "Appearance"], ["colours", "Seat colours"], ["layout", "Layout"], ["fonts", "Type"], ["alerts", "Alerts"]];
   const BG = [["aurora", "Aurora", "Soft colour and drifting stars"], ["grid", "Grid", "A lit digital floor"],
     ["carbon", "Carbon", "Woven graphite, no glow"], ["none", "None", "Clean darkness"]];
   const SEATS = { producer: "Producer", spotting: "Spotting", composer: "Composer", arranger: "Arranger", rhythm: "Rhythm",
@@ -167,12 +167,34 @@
       pane.querySelectorAll("[data-bay]").forEach((b) => b.onclick = () => { TTStudioLayout.set({ bays: b.dataset.bay === "needs" ? ["needs", "monitor"] : ["monitor", "needs"], bayH: null }); render(list); });
       pane.querySelectorAll("[data-empty]").forEach((b) => b.onclick = () => { TTStudioLayout.set({ hideEmpty: b.dataset.empty === "1" }); render(list); });
       pane.querySelectorAll("[data-fold]").forEach((b) => b.onclick = () => { TTStudioLayout.set({ fold: b.dataset.fold === "all" ? ids : [] }); render(list); });
+    } else if (section === "alerts") {
+      const P = TTAlerts.get(), perm = "Notification" in window ? Notification.permission : "unsupported";
+      hint.textContent = "When something new lands on Needs You. Double-click the fader to put it back.";
+      pane.innerHTML = `<div class="suDeck three">
+        ${mod("variant", "Alert", `<div class="stBgs stAlerts" role="radiogroup">${TTAlerts.VARIANTS.map((v) => `<button role="radio" data-variant="${v.k}" class="${P.variant === v.k ? "on" : ""}" aria-checked="${P.variant === v.k}"><i class="stAl al-${v.k}"><span data-hear="${v.k}" title="Hear it">▶</span></i><b>${v.name}</b><span>${v.what}</span></button>`).join("")}</div>
+          <div class="seg stAlOff"><button data-variant="off" class="${P.variant === "off" ? "on" : ""}">OFF · NO ALERTS</button></div>`, "full", P.variant !== "bell")}
+        ${mod("volume", "Level", `${fader("volume", 0, 100, 1, P.volume, P.volume + "%")}${read("How loud the alert plays, on its own level, apart from the song.")}`, "", P.volume !== 60)}
+        ${mod("away", "When you're away", `${seg("away", P.away ? 1 : 0, [[1, "NOTIFY"], [0, "SOUND ONLY"]])}${read(perm === "denied" ? "Notifications are blocked for TuneTrack: allow them in the window's site settings (the icon left of the title)." : perm === "unsupported" ? "This browser can't show notifications: the sound still plays." : "A Windows notification when TuneTrack isn't the window in front. Click it to open the item.")}`, "", !P.away)}
+        ${mod("test", "Test", `<div class="seg"><button data-test="now">PLAY</button><button data-test="away">TEST AWAY</button></div>${read("TEST AWAY waits 4 seconds so you can switch to another window and see the notification.")}`)}
+      </div>`;
+      pane.querySelectorAll("[data-variant]").forEach((b) => b.onclick = (e) => {
+        const hear = e.target.closest("[data-hear]");
+        if (hear) { e.stopPropagation(); TTAlerts.play(hear.dataset.hear); return; }
+        TTAlerts.set({ variant: b.dataset.variant }); if (b.dataset.variant !== "off") TTAlerts.play(b.dataset.variant); render(list);
+      });
+      const f = pane.querySelector('[data-n="volume"]');
+      f.oninput = () => { TTAlerts.set({ volume: +f.value }); f.nextElementSibling.textContent = f.value + "%"; f.closest(".su").classList.toggle("lit", +f.value !== 60); };
+      f.onchange = () => TTAlerts.play();
+      f.ondblclick = () => { f.value = 60; f.oninput(); };
+      pane.querySelectorAll("[data-away]").forEach((b) => b.onclick = () => { TTAlerts.set({ away: b.dataset.away === "1" }); render(list); });
+      pane.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => TTAlerts.test(TTAlerts.get().variant === "off" ? "bell" : TTAlerts.get().variant, b.dataset.test === "away"));
     } else { hint.textContent = "Fonts installed on this computer. The built-in ones are always there to go back to."; renderFonts(list); }
     sPop.querySelectorAll("[data-section]").forEach((b) => b.onclick = () => { section = b.dataset.section; render(list); sPop.querySelector(`[data-section="${section}"]`).focus(); });
     sPop.querySelector("[data-close]").onclick = shut;
     sPop.querySelector("[data-default]").onclick = () => {
       if (section === "fonts") apply({}, true);
       else if (section === "layout") TTStudioLayout.reset();
+      else if (section === "alerts") TTAlerts.set(TTAlerts.defaults);
       else if (section === "colours") TTAppearance.set({ ...TTAppearance.get(), colours: TTAppearance.colours, logs: true });
       else { const v = TTAppearance.get(); TTAppearance.reset(); TTAppearance.set({ ...TTAppearance.get(), colours: v.colours, logs: v.logs }); }
       render(list);

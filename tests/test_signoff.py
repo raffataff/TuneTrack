@@ -441,3 +441,72 @@ def test_you_can_add_a_task_into_a_plan_and_it_waits_with_it(song):
     assert [x["id"] for x in studio.ready_tasks(song)] == ["T1"]  # T2 waits on T1 now, not on you
     with pytest.raises(ValueError, match="not an open plan"):
         studio.task_add("mix", "Late", plan=nid)
+
+
+# ---- the end of the job: the final export ---------------------------------------------------------------------------
+
+def _exports(song) -> list[dict]:
+    return [a for a in studio.read(song)["attention"] if a.get("stage") in ("export", "delivered")]
+
+
+def test_a_finished_crew_asks_to_export_once_per_state_of_the_board(song):
+    t = studio.task_add("producer", "Final listen")
+    assert signoff.offer_export(song) is None  # a task is open
+    studio.task_update(t["id"], state="done", result="Theme in bars 1-4.")
+    assert signoff.offer_export(song, {"producer"}) is None  # a run is still going
+    a = signoff.offer_export(song)
+    assert a["stage"] == "export" and [o["do"] for o in a["options"]] == ["export", "later"]
+    assert "Theme in bars 1-4." in a["detail"]
+    assert signoff.offer_export(song) is None  # already asked
+    studio.attention_resolve(a["id"], "later")
+    assert signoff.offer_export(song) is None  # "not yet" does not ask again for the same board
+    t2 = studio.task_add("mix", "Mix")
+    studio.task_update(t2["id"], state="done", result="Mixed.")
+    assert signoff.offer_export(song)["stage"] == "export"  # more work behind it: asked again
+
+
+def test_export_renders_the_final_mix_and_notes_go_to_the_producer(song, monkeypatch, tmp_path):
+    from tunetrack import review
+    seat("producer", agent(tmp_path, "idle", "pass"))
+    started = []
+    monkeypatch.setattr(review, "START_FINAL", lambda session: started.append(session))
+    studio.task_update(studio.task_add("composer", "Theme")["id"], state="done", result="ok")
+    a = signoff.offer_export(song)
+    studio.attention_resolve(a["id"], "export")
+    assert started and not [x for x in _exports(song) if x["state"] == "open"]
+    studio.task_update(studio.task_add("mix", "Mix")["id"], state="done", result="ok")
+    b = signoff.offer_export(song)
+    with pytest.raises(ValueError, match="Producer should change"):
+        signoff.carry(b, "more", "", song)
+    studio.attention_resolve(b["id"], "more", "Louder ending.")
+    t = next(t for t in studio.read(song)["tasks"] if t["seat"] == "producer")
+    assert "Louder ending." in t["detail"] and t["state"] == "queued"
+
+
+def test_the_final_mix_comes_back_with_its_files_and_numbers(song):
+    from tunetrack import review
+    studio.task_update(studio.task_add("producer", "Plan")["id"], state="done", result="A short night-drive cue.")
+    rec = review.finalize(song)
+    a = signoff.delivered(song, rec)
+    assert a["stage"] == "delivered" and a["files"][0] == rec["file"] and a["report"] == rec["report"]
+    assert f"File: {rec['file']}" in a["detail"] and "LUFS" in a["detail"] and "A short night-drive cue." in a["detail"]
+    # rendered already for this version: no second question about exporting it
+    review._final_state(Path(song), state="done", rev=rec["rev"])
+    assert signoff.offer_export(song) is None
+    studio.attention_resolve(a["id"], "ok")
+    assert not [x for x in _exports(song) if x["state"] == "open"]
+
+
+def test_the_export_in_the_background_ends_on_needs_you(song):
+    import threading
+    from tunetrack import review
+    studio.task_update(studio.task_add("producer", "Plan")["id"], state="done", result="ok")
+    studio.attention_resolve(signoff.offer_export(song)["id"], "export")
+    with pytest.raises(ValueError, match="rendering already"):
+        review._final_in_background(song)
+    for th in threading.enumerate():
+        if th.name == "final-render":
+            th.join(120)
+    a = next(x for x in _exports(song) if x["stage"] == "delivered")
+    assert a["state"] == "open" and Path(a["files"][0]).is_file()
+    assert review.final_status(song)["state"] == "done"

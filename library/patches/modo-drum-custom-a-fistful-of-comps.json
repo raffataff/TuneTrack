@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-custom-a-fistful-of-comps",
+ "name": "A Fistful Of Comps",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "custom",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "reference"
+ ],
+ "description": "MODO DRUM kit 'A Fistful Of Comps' (Reference drums), GM mapping.",
+ "state": "modo-drum-custom-a-fistful-of-comps.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Custom\\A Fistful Of Comps.mdrp",
+ "created": "2026-11-30 15:15",
+ "role": "drums"
+}

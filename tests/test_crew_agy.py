@@ -144,7 +144,7 @@ def test_normalise_agy():
         {"type": "tool", "name": "run_command", "input": {"CommandLine": "echo hi"}, "id": 4},
         {"type": "tool_result", "name": "run_command", "ok": False, "id": 4},
         {"type": "text", "text": "There are 20 projects."},
-        {"type": "usage", "input_tokens": 14720, "output_tokens": 160, "cached_tokens": 4116, "cost_usd": None},
+        {"type": "usage", "input_tokens": 14720, "output_tokens": 160, "cached_tokens": 4116, "billing": "plan", "cost_usd": None},
     ]
     assert n.ok is True and n.result == "There are 20 projects." and n.session == "<C>"
 

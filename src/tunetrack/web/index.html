@@ -12,9 +12,11 @@
 <link rel="stylesheet" href="/web/crewlinks.css">
 <link rel="stylesheet" href="/web/review.css">
 <link rel="stylesheet" href="/web/sheet.css">
+<link rel="stylesheet" href="/web/tab.css">
 <link rel="stylesheet" href="/web/needs.css">
 <link rel="stylesheet" href="/web/appearance.css">
 <link rel="stylesheet" href="/web/rack.css">
+<link rel="stylesheet" href="/web/tools.css">
 <script>try { const c = JSON.parse(localStorage.getItem("tt.fontcss") || "{}"); for (const k in c) document.documentElement.style.setProperty(k, c[k]); } catch (e) { /* no storage */ }</script>
 </head>
 <body data-room="studio">
@@ -31,6 +33,12 @@
   <symbol id="i-mix" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 4v16M12 4v16M18 4v16" opacity=".45"/></g><g fill="currentColor"><rect x="3.5" y="12.5" width="5" height="3" rx=".8"/><rect x="9.5" y="6.5" width="5" height="3" rx=".8"/><rect x="15.5" y="10" width="5" height="3" rx=".8"/></g></symbol>
   <symbol id="i-cables" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="4" width="6" height="5" rx="1"/><rect x="15.5" y="15" width="6" height="5" rx="1"/><path d="M8.5 6.5c6 0 1 11 7 11" stroke-linecap="round"/><path d="M8.5 6.5c4 0 4 2 7 2.5" stroke-linecap="round" opacity=".5"/></g></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></g></symbol>
+  <symbol id="i-ptr" viewBox="0 0 16 16"><path d="M4 1.8v11.4l3-2.8 2 4.4 1.9-.9-2-4.3h4.1z" fill="currentColor"/></symbol>
+  <symbol id="i-cut" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><circle cx="4.6" cy="11.6" r="2.1"/><circle cx="11.4" cy="11.6" r="2.1"/><path d="M5.9 9.9 11.6 2M10.1 9.9 4.4 2"/></g></symbol>
+  <symbol id="i-glue" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M5.5 7h5v6.2a1.3 1.3 0 0 1-1.3 1.3H6.8a1.3 1.3 0 0 1-1.3-1.3z"/><path d="M6.8 7V5.2L8 1.8l1.2 3.4V7"/></g><path d="M5.5 10h5" stroke="currentColor" stroke-width="1.35"/></symbol>
+  <symbol id="i-erase" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"><path d="M2.6 10.4 8.7 4.3l3.9 3.9-4.6 4.6H5z"/><path d="m5.6 7.4 3.9 3.9M8.5 14h5"/></g></symbol>
+  <symbol id="i-mute" viewBox="0 0 16 16"><path d="M2.2 6h2.6l3.4-3v10L4.8 10H2.2z" fill="currentColor"/><path d="m10.4 6 3.6 4M14 6l-3.6 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="m2.6 13.4.8-3.3 7.3-7.3 2.5 2.5-7.3 7.3z"/><path d="m9.4 4.1 2.5 2.5"/></g></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
 </svg>
 
@@ -67,7 +75,7 @@
 <div id="recPop" class="pop hidden" role="dialog" aria-label="Recording options">
   <div class="popH">RECORDING</div>
   <button id="clickBtn" class="key toggle" disabled title="Click: a metronome while the live engine plays (never in a file)">CLICK</button>
-  <button id="punchBtn" class="key toggle" disabled title="Punch: ● records only the loop region (shift-drag on the ruler to set it), from its start to its end, then stops by itself. The count-in bars play the music before it as the pre-roll.">PUNCH</button>
+  <button id="punchBtn" class="key toggle" disabled title="Auto-punch: ● records only between the punch points (the red flags on the ruler: I and O set them at the playhead, Alt-drag draws them, drag a flag to move it; without them, the loop region), then stops by itself. The count-in bars play the music before it as the pre-roll. With LOOP on over them, each time round is a pass.">PUNCH</button>
   <label class="field">COUNT-IN <select id="countIn" title="Count-in before recording starts">
     <option value="0">none</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
   <label class="field">QUANTISE <select id="recQ" title="Quantise on record: recorded notes' starts are moved to this grid; lengths stay">
@@ -76,6 +84,17 @@
 </div>
 
 <div id="involvePop" class="pop invPop hidden" role="dialog" aria-label="What stops at you"></div>
+
+<div id="qPop" class="pop qPop hidden" role="dialog" aria-label="Quantize settings">
+  <div class="popH">QUANTIZE</div>
+  <label class="field">GRID <select id="qGrid" title="The grid notes and hits move onto">
+    <option value="snap">as SNAP</option><option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25">1/16</option>
+    <option value="0.125">1/32</option><option value="0.3333333">1/8T</option><option value="0.1666667">1/16T</option></select></label>
+  <label class="field" title="How far each note moves toward the grid: 100% lands on it, less keeps some of the feel">STRENGTH <span class="qv"><input id="qStr" type="range" min="0" max="100" step="5"><b id="qStrV"></b></span></label>
+  <label class="field" title="Pushes every second grid step later: 100% is a triplet feel">SWING <span class="qv"><input id="qSwing" type="range" min="0" max="100" step="5"><b id="qSwingV"></b></span></label>
+  <label class="field chk" title="Also put the note ends on the grid"><input id="qEnds" type="checkbox"> LENGTHS TOO</label>
+  <label class="field" title="Audio: how quiet a hit quantize still finds and marks: higher finds more, softer hits. The audio is stretched between the hits, not cut">HIT SENSE <span class="qv"><input id="qSens" type="range" min="0" max="100" step="5"><b id="qSensV"></b></span></label>
+</div>
 
 <aside id="rail">
   <nav id="rooms" aria-label="Rooms">
@@ -96,7 +115,7 @@
   </section>
   <aside id="side">
     <section id="needs" class="bay">
-      <div id="usageRead" class="vfd small" hidden></div>
+      <div id="analytics" hidden><div class="anHead"><span>ANALYTICS</span><i class="lamp"></i></div><div class="anGlass"></div></div>
       <h2><i class="lamp"></i>NEEDS YOU <span id="needsHead" class="count"></span></h2>
       <div id="needsList" class="bayBody"></div>
     </section>
@@ -126,6 +145,10 @@
     <button id="takeSubmit" class="key go hidden" title="Hand the take in to be auditioned and accepted">HAND IN…</button>
     <button id="takeLeave" class="key hidden" title="Leave the take as it is and show the session">BACK TO SESSION</button>
     <span class="spacer"></span>
+    <span class="seg tools" id="arrTools" role="toolbar" aria-label="Arrangement tools">
+      <button data-tool="object" class="on" title="Pointer (1): click to pick a clip, Ctrl/Shift-click or drag a box for more. Drag to move, Alt-drag to copy, drag an edge to trim. On audio, the top corners set the fades and the top middle the volume (Shift: finer)." aria-label="Pointer"><svg><use href="#i-ptr"/></svg></button><button data-tool="split" title="Scissors (3): click a clip to cut it there, on the grid (Alt: off the grid). Alt+X cuts the picked clips at the playhead." aria-label="Scissors"><svg><use href="#i-cut"/></svg></button><button data-tool="glue" title="Glue (4): click a clip to join it to the next one (G: the picked clips)" aria-label="Glue"><svg><use href="#i-glue"/></svg></button><button data-tool="erase" title="Eraser (5): click a clip, or drag across several, to delete them" aria-label="Eraser"><svg><use href="#i-erase"/></svg></button><button data-tool="mute" title="Mute (7): click a clip, or drag across several, to mute or unmute them (M: the picked clips)" aria-label="Mute"><svg><use href="#i-mute"/></svg></button><button data-tool="draw" title="Pencil (8): drag on an instrument track's lane to draw a new MIDI clip" aria-label="Pencil"><svg><use href="#i-pen"/></svg></button>
+    </span>
+    <span class="qgrp"><button id="qBtn" class="key" title="Quantize (Q): MIDI notes onto the grid; audio is cut at its hits and each hit moved onto the grid. In the piano roll: the picked notes (or all of them).">Q</button><button id="qOpt" class="key icon caret" title="Quantize settings: grid, strength, swing, lengths, audio" aria-label="Quantize settings"><svg><use href="#i-caret"/></svg></button></span>
     <label class="field" title="Grid the edits snap to">SNAP <select id="snap">
       <option value="4">Bar</option><option value="1" selected>1/4</option><option value="0.5">1/8</option>
       <option value="0.25">1/16</option><option value="0.3333333">1/8T</option><option value="0.125">1/32</option>
@@ -163,18 +186,25 @@
   <section id="bottom">
     <nav id="tabs">
       <button data-tab="roll" class="active">Piano roll</button>
+      <button data-tab="tab" title="MIDI parts as guitar tab, following the song">Tab</button>
       <button data-tab="mixer">Mixer</button>
       <button data-tab="inspector">Track</button>
       <button data-tab="report">Render report</button>
       <button data-tab="brief">Brief</button>
       <div class="spacer"></div>
-      <span id="rollInfo" title="Click to add, drag to move, drag the edge to resize, double-click to delete, Ctrl+wheel to zoom."></span>
+      <span id="rollTools" role="toolbar" aria-label="Piano roll tools">
+        <span class="seg tools"><button data-rtool="select" class="on" title="Select (1): click a note to pick it, drag to move, drag its end to resize, drag on empty space for a box (Shift/Ctrl adds). Double-click adds a note or deletes one." aria-label="Select"><svg><use href="#i-ptr"/></svg></button><button data-rtool="draw" title="Draw (8): click to add a note, drag to set its length" aria-label="Draw"><svg><use href="#i-pen"/></svg></button><button data-rtool="erase" title="Erase (5): click a note, or drag across notes, to delete them" aria-label="Erase"><svg><use href="#i-erase"/></svg></button><button data-rtool="split" title="Split (3): click a note to cut it there, on the grid (Alt: off the grid); every picked note it crosses is cut too" aria-label="Split"><svg><use href="#i-cut"/></svg></button><button data-rtool="glue" title="Glue (4): click a note to join it to the next note of the same pitch" aria-label="Glue"><svg><use href="#i-glue"/></svg></button></span>
+        <button id="rollQ" class="mini" title="Quantize (Q) the picked notes, or all of them, with the settings under the Q key on the Desk bar">Q</button>
+        <button id="rollFn" class="mini" title="Note functions: legato, fixed lengths, humanize, velocity, transpose, reverse, select">FUNCTIONS</button>
+      </span>
+      <span id="rollInfo" title="Ctrl+wheel to zoom. Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste notes (at the playhead)."></span>
     </nav>
     <div id="panel-roll" class="panel active">
       <canvas id="rollRuler" class="hidden" aria-hidden="true"></canvas>
       <div id="rollWrap"><canvas id="roll"></canvas></div>
       <canvas id="vel"></canvas>
     </div>
+    <div id="panel-tab" class="panel"><div id="tabBar"></div><div id="tabWrap"><canvas id="tabCv"></canvas><div id="tabSpace"></div></div></div>
     <div id="panel-mixer" class="panel"><div id="mixer"></div></div>
     <div id="panel-inspector" class="panel"><div id="inspector" class="pad"></div></div>
     <div id="panel-report" class="panel"><div id="report" class="pad"></div></div>
@@ -223,14 +253,19 @@
 <div id="toast" class="hidden"></div>
 <script src="/web/app.js"></script>
 <script src="/web/appearance.js"></script>
+<script src="/web/alerts.js"></script>
 <script src="/web/sheet.js"></script>
 <script src="/web/cables.js"></script>
 <script src="/web/picture.js"></script>
 <script src="/web/automation.js"></script>
 <script src="/web/tracking.js"></script>
+<script src="/web/tools.js"></script>
+<script src="/web/warp.js"></script>
+<script src="/web/tab.js"></script>
 <script src="/web/console.js"></script>
 <script src="/web/crewlinks.js"></script>
 <script src="/web/review.js"></script>
+<script src="/web/screenfx.js"></script>
 <script src="/web/studio.js"></script>
 <script src="/web/needs.js"></script>
 <script src="/web/voice.js"></script>

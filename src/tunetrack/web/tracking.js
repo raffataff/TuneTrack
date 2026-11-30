@@ -19,7 +19,7 @@ window.Tracking = (() => {
   let punch = null, armedSig = "", starting = false, lastDone = null, keysOn = false, peaksGen = 0;
 
   const NEED_LIVE = "Recording runs on the live engine: switch LIVE on first (it plays through your audio interface).";
-  const NO_PUNCH = "Punch records the loop region: set one first (shift-drag on the ruler).";
+  const NO_PUNCH = "Punch records between the punch points: set them first (I and O at the playhead, Alt-drag on the ruler, or the ruler's right-click menu). Without them it uses the loop region.";
   function needLive() { if (liveMode()) return true; toast(NEED_LIVE); return false; }
   const inLabel = (t) => t.input && t.input.length ? "IN " + t.input.join("+") : "NO INPUT";
 
@@ -95,7 +95,9 @@ window.Tracking = (() => {
   countIn.onchange = () => store("tt.countin", countIn.value);
   // PUNCH: ● records only the loop region: once and stops by itself, or with LOOP on a pass each time round until stopped
   let punchOn = store("tt.punch") === "1";
-  punchBtn.onclick = () => { punchOn = !punchOn; store("tt.punch", punchOn ? "1" : "0"); sync(); if (punchOn && S.doc && !S.doc.loop) toast(NO_PUNCH, true); };
+  punchBtn.onclick = () => { punchOn = !punchOn; store("tt.punch", punchOn ? "1" : "0"); sync(); drawArrangement(); if (punchOn && S.doc && !punchRange()) toast(NO_PUNCH, true); };
+  // the punch points (the red flags on the ruler), or the loop region where there are none
+  const punchRange = () => (S.doc && (S.doc.punch || S.doc.loop)) || null;
   // quantise on record: the grid the recorded notes' starts are moved to, in beats (0 = as played)
   recQ.value = store("tt.recq") || "0";
   if (!recQ.value) recQ.value = "0";
@@ -110,9 +112,9 @@ window.Tracking = (() => {
     if (!S.doc || starting || !needLive()) return;
     const any = Object.values(armedMap()).some((a) => a.arm);
     if (!any) { toast("No track is armed. Press R on the track to record on (an audio track needs its input chosen first)."); return; }
-    const lp = S.doc.loop;
-    if (punchOn && !lp) { toast(NO_PUNCH); return; }
-    const where = punchOn ? { beat: lp.start, until: lp.end, loop: !!S.loopOn } : { beat: S.playhead, loop: S.loopOn && !!lp };
+    const lp = S.doc.loop, pr = punchRange();
+    if (punchOn && !pr) { toast(NO_PUNCH); return; }
+    const where = punchOn ? { beat: pr.start, until: pr.end, loop: !!S.loopOn } : { beat: S.playhead, loop: S.loopOn && !!lp };
     starting = true; punch = where.beat; window.Studio?.hush();
     try {
       liveState(await api("live_record", { ...where, count_in: +countIn.value, quantise: quant(), take: take() }));
@@ -274,7 +276,7 @@ window.Tracking = (() => {
     const sx = lanesWrap.scrollLeft, x0 = Math.max(Math.floor(x), Math.floor(sx)), x1 = Math.min(Math.ceil(x + w), Math.ceil(sx + lanesWrap.clientWidth));
     const pk = p.data, n = pk.length, rate = p.rate, off = c.offset || 0, mid = top + h / 2, s0 = beatToSec(c.start);
     const flat = !(S.doc.tempo_changes || []).length, spb = 60 / (c.bpm || S.doc.tempo);
-    const fileSec = (b) => off + (c.bpm || flat ? (b - c.start) * spb : beatToSec(b) - s0);
+    const fileSec = window.Warp?.fileSec(c) || ((b) => off + (c.bpm || flat ? (b - c.start) * spb : beatToSec(b) - s0));  // hit markers: warped
     g.fillStyle = col;
     let a = fileSec(c.start + (x0 - x) / S.zoom);
     for (let px = x0; px < x1; px++) {
@@ -335,5 +337,5 @@ window.Tracking = (() => {
       ...(c.kind === "audio" && /^audio\/rec\//.test(c.file || "") ? [[`Hear pass ${n} here on all tracks recorded with it`, () => act("comp", { ...args, group: true })]] : [])];
   }
 
-  return { headerButtons, headerInst, bindHeader, meters, sync, stopped, overlay, compStart, compDrag, compDrop, clipMenu, recording, record, wave };
+  return { punchOn: () => punchOn, headerButtons, headerInst, bindHeader, meters, sync, stopped, overlay, compStart, compDrag, compDrop, clipMenu, recording, record, wave };
 })();

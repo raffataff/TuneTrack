@@ -368,12 +368,14 @@ def finalize(session: str | None = None) -> dict:
     widths = [s.get("width") for s in heard.get("sections") or [] if s.get("width") is not None]
     st = studio.read(session)
     record = {
-        "file": (rep.get("files") or [None])[0], "rev": doc.get("rev"), "rendered": round(time.time(), 3),
+        "file": (rep.get("files") or [None])[0], "files": list(rep.get("files") or []), "rev": doc.get("rev"),
+        "rendered": round(time.time(), 3), "file_format": rep.get("file_format"),
         "duration_s": mix.get("duration_s"), "loop": rep.get("loop_mode") or ("auto" if looped else "off"),
         "lufs": mix.get("lufs"), "true_peak_dbtp": mix.get("true_peak_dbtp"), "crest_db": mix.get("crest_db"),
         "bands_pct": mix.get("bands_pct"), "stereo_correlation": mix.get("stereo_correlation"),
         "energy_arc": heard.get("energy_arc"), "width": [min(widths), max(widths)] if widths else None,
-        "warnings": list(dict.fromkeys((rep.get("warnings") or []) + (heard.get("warnings") or []))),
+        "warnings": list(dict.fromkeys((rep.get("warnings") or []) + (heard.get("warnings") or [])
+                                       + [f"delivery: {w}" for w in (rep.get("delivery") or {}).get("warnings") or []])),
         "checks": _checks(heard.get("bar_lufs") or [], None),
         "takes": [{"take": k["id"], "seat": k.get("seat"), "rev": k.get("merged_rev")}
                   for k in studio.take_index(path) if k.get("state") == "accepted"],
@@ -422,17 +424,26 @@ def final_status(session: str | None = None) -> dict | None:
 
 
 def _final_in_background(session: str | None) -> None:
-    """A ready verdict's final render, off the request that sent the review: a full render can take minutes."""
+    """A ready verdict's final render, off the request that sent the review: a full render can take minutes.
+    When it is done, Needs You gets the files and the numbers (signoff.delivered); when it fails, a stop to retry."""
     import threading
+    from . import signoff
     path = studio.session_path(session)
-    _final_state(path, state="rendering")
+    rev = json.loads((path / "project.json").read_text(encoding="utf-8")).get("rev")
+    was = final_status(str(path)) or {}
+    if was.get("state") == "rendering" and was.get("rev") == rev and time.time() - was.get("at", 0) < 3600:
+        raise ValueError("The final mix of this version is rendering already")
+    _final_state(path, state="rendering", rev=rev)
 
     def run():
         try:
             rec = finalize(str(path))
             _final_state(path, state="done", report=rec["report"], file=rec["file"], rev=rec["rev"])
         except Exception as e:  # noqa: BLE001 - shown to the person on the sheet, not a crash of the server
-            _final_state(path, state="failed", error=str(e)[:300])
+            _final_state(path, state="failed", error=str(e)[:300], rev=rev)
+            signoff.export_failed(str(path), str(e)[:300])
+            return
+        signoff.delivered(str(path), rec)
     threading.Thread(target=run, daemon=True, name="final-render").start()
 
 

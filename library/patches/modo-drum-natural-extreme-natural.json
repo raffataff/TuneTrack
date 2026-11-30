@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-extreme-natural",
+ "name": "Extreme Natural",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "extreme"
+ ],
+ "description": "MODO DRUM kit 'Extreme Natural' (Extreme drums), GM mapping.",
+ "state": "modo-drum-natural-extreme-natural.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Extreme Natural.mdrp",
+ "created": "2026-11-30 15:21",
+ "role": "drums"
+}

@@ -1,6 +1,6 @@
 ---
 title: Cozy acoustic
-match: cozy, cosy, village, town, shop, cottage, farm, farming, acoustic, folk, pastoral, tavern, cafe, slice of life
+match: cozy, cosy, village, town, shop, cottage, farm, farming, acoustic, folk, pastoral, cafe, slice of life
 about: A small warm ensemble playing for friends: plucked strings, mallets, a light shaker, tunes you hum.
 ---
 

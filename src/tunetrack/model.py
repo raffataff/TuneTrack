@@ -75,6 +75,8 @@ class Clip:
     fade_out: float = 0.0
     bpm: float | None = None  # the tempo the audio was played at: set = it follows the project's tempo, pitch kept
     pitch: float = 0.0  # transpose in semitones (length kept)
+    # hit (warp) markers: [[file second, beat in the clip], ...], the audio stretched between them (warp.py)
+    warp: list[list[float]] = field(default_factory=list)
 
     @property
     def end(self) -> float:
@@ -107,6 +109,8 @@ class Clip:
                 d["bpm"] = _r(self.bpm)
             if self.pitch:
                 d["pitch"] = _r(self.pitch)
+            if self.warp:
+                d["warp"] = [[_r(s), _r(b)] for s, b in self.warp]
         return d
 
     @classmethod
@@ -123,6 +127,7 @@ class Clip:
         c.fade_out = float(d.get("fade_out", 0))
         c.bpm = float(d["bpm"]) if d.get("bpm") else None
         c.pitch = float(d.get("pitch", 0))
+        c.warp = [[float(s), float(b)] for s, b in d.get("warp") or []]
         return c
 
 
@@ -139,6 +144,8 @@ class Device:
     engine: for builtin eq only - what it runs on ("builtin", "ssl", "nova"; see eqmap.py). None = the project's.
     automation: param name -> [[beat, value], ...], straight lines between points. Values as in params (a vst3
         parameter takes 0..1 or the text it shows). An automated parameter ignores its entry in params.
+    state: for vst3, the plugin's own saved state for this device (a file under the session folder, relative to
+        it): what was set in its window. It loads in place of the patch's state; params still apply on top.
     """
     type: str
     name: str
@@ -148,6 +155,7 @@ class Device:
     sidechain: str | None = None
     engine: str | None = None
     automation: dict[str, list[list]] = field(default_factory=dict)
+    state: str | None = None
 
     def to_json(self) -> dict:
         d: dict = {"type": self.type, "name": self.name}
@@ -161,6 +169,8 @@ class Device:
             d["sidechain"] = self.sidechain
         if self.engine:
             d["engine"] = self.engine
+        if self.state:
+            d["state"] = self.state
         if self.automation:
             d["automation"] = {k: [[_r(b), v if isinstance(v, str) else _r(v)] for b, v in sorted(pts, key=lambda q: q[0])]
                                for k, pts in self.automation.items() if pts}
@@ -172,7 +182,7 @@ class Device:
             return None
         return cls(type=d["type"], name=d["name"], patch=d.get("patch"), params=dict(d.get("params", {})),
                    bypass=bool(d.get("bypass", False)), sidechain=d.get("sidechain") or None,
-                   engine=d.get("engine") or None,
+                   engine=d.get("engine") or None, state=d.get("state") or None,
                    automation={str(k): [[float(b), v if isinstance(v, str) else float(v)] for b, v in pts]
                                for k, pts in (d.get("automation") or {}).items()})
 
@@ -302,6 +312,7 @@ class Project:
     picture: dict | None = None
     # hit points: moments of the picture the music should mark. {"t": picture seconds, "name" [, "soft": True]}
     hits: list[dict] = field(default_factory=list)
+    punch: dict | None = None  # auto-punch range for recording: {"start": beat, "end": beat}
     next_id: int = 1
     rev: int = 0  # bumped on every save; lets editors detect that someone else changed the project
     path: Path | None = None  # project folder (not serialised)
@@ -405,6 +416,7 @@ class Project:
             **({"eq_engine": self.eq_engine} if self.eq_engine != "builtin" else {}),
             **({"picture": self.picture} if self.picture else {}),
             **({"hits": sorted(self.hits, key=lambda h: h["t"])} if self.hits else {}),
+            **({"punch": self.punch} if self.punch else {}),
             "next_id": self.next_id, "rev": self.rev,
             "tracks": [t.to_json() for t in self.tracks],
         }
@@ -420,6 +432,7 @@ class Project:
                 tail=_tail(d.get("tail")), tempo_changes=list(d.get("tempo_changes", [])),
                 eq_engine=d.get("eq_engine") or "builtin",
                 picture=dict(d["picture"]) if d.get("picture") else None, hits=[dict(h) for h in d.get("hits") or []],
+                punch=dict(d["punch"]) if d.get("punch") else None,
                 next_id=int(d.get("next_id", 1)), rev=int(d.get("rev", 0)), path=path)
         m = dict(d.get("master", {}))
         p.master = {"volume_db": 0.0, "target_lufs": -16.0, "ceiling_db": -1.0, **m,

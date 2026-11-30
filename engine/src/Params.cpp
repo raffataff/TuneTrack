@@ -95,12 +95,14 @@ int findParam (juce::AudioProcessor& p, const juce::String& key, juce::String& e
     return -1;
 }
 
-float valueForText (juce::AudioProcessorParameter& param, const juce::String& target, juce::String& note, juce::String& error)
+float valueForText (juce::AudioProcessorParameter& param, const juce::String& target, juce::String& note, juce::String& error,
+                    bool move)
 {
     const auto name = param.getName (512);
     auto textAt = [&] (double v)
     {
-        param.setValue ((float) v);
+        if (move)
+            param.setValue ((float) v);
         return param.getText ((float) v, 512).trim();
     };
     const auto want = target.trim().toLowerCase();

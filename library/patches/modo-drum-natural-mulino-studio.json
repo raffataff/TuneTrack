@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-mulino-studio",
+ "name": "Mulino Studio",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "studio"
+ ],
+ "description": "MODO DRUM kit 'Mulino Studio' (Studio drums), GM mapping.",
+ "state": "modo-drum-natural-mulino-studio.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Mulino Studio.mdrp",
+ "created": "2026-11-30 15:22",
+ "role": "drums"
+}

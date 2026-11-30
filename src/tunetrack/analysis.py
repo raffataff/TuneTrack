@@ -47,7 +47,31 @@ def band_balance(audio: np.ndarray, sr: int) -> dict:
     return {name: round(100 * float(p[(f >= lo) & (f < hi)].sum() / total), 1) for name, lo, hi in BANDS}
 
 
-def audio_report(audio: np.ndarray, sr: int) -> dict:
+# Where the band balance of a whole mix starts to sound wrong, as % of its energy: mud = low_mid (250-500 Hz) above,
+# low = sub + low above, dull = high_mid + high under, harsh = high (6 kHz up) above. These are rules of thumb, not
+# measured from reference mixes; a style moves them where its sound is meant to sit (lo-fi is dark on purpose,
+# chiptune bright, EDM heavy at the bottom). A reference recording (listen) beats all of them.
+TONAL = {"mud": 30.0, "low": 70.0, "dull": 3.0, "harsh": 25.0}
+TONAL_BY_STYLE = {
+    "lofi": {"dull": 1.5, "harsh": 15.0},
+    "ambient": {"mud": 34.0, "dull": 2.0},
+    "horror": {"mud": 34.0, "low": 75.0, "dull": 1.5},
+    "electronic": {"low": 78.0},
+    "synthwave": {"low": 75.0},
+    "epic": {"mud": 32.0, "low": 75.0},
+    "chiptune": {"dull": 6.0, "harsh": 35.0},
+    "cozy": {"low": 60.0, "harsh": 20.0},
+    "playful": {"harsh": 28.0},
+    "orchestral": {"mud": 32.0, "harsh": 18.0},
+}
+
+
+def tonal_limits(style: str | None) -> dict:
+    return {**TONAL, **TONAL_BY_STYLE.get(style or "", {})}
+
+
+def audio_report(audio: np.ndarray, sr: int, style: str | None = None) -> dict:
+    """style: the session's style sheet (styles.pick), which sets where the band-balance warnings start."""
     peak = float(np.abs(audio).max(initial=0))
     rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
     rep = {
@@ -64,15 +88,22 @@ def audio_report(audio: np.ndarray, sr: int) -> dict:
         rep["stereo_correlation"] = round(float((l * r).sum()) / den, 2)
     w = []
     b = rep["bands_pct"]
+    lim = tonal_limits(style)
+    for_ = f" for {style}" if style in TONAL_BY_STYLE else ""
     if b:
-        if b.get("low_mid", 0) > 30:
-            w.append(f"low-mids are heavy ({b['low_mid']}% of energy, 250-500 Hz): likely muddy - thin pads/chords there (EQ dip or higher voicings)")
-        if b.get("sub", 0) + b.get("low", 0) > 70:
-            w.append("low end dominates (>70%): bass/kick too loud or too many low parts")
-        if b.get("high_mid", 0) + b.get("high", 0) < 3:
-            w.append("very little energy above 2 kHz: mix may sound dull/muffled")
-        if b.get("high", 0) > 25:
-            w.append("lots of energy above 6 kHz: may sound harsh/hissy")
+        if b.get("low_mid", 0) > lim["mud"]:
+            w.append(f"low-mids are heavy ({b['low_mid']}% of energy, 250-500 Hz; over {lim['mud']:g}%{for_}): likely "
+                     f"muddy - thin pads/chords there (EQ dip or higher voicings)")
+        low = round(b.get("sub", 0) + b.get("low", 0), 1)
+        if low > lim["low"]:
+            w.append(f"low end dominates ({low}% under 250 Hz; over {lim['low']:g}%{for_}): bass/kick too loud or too "
+                     f"many low parts")
+        top = round(b.get("high_mid", 0) + b.get("high", 0), 1)
+        if top < lim["dull"]:
+            w.append(f"very little energy above 2 kHz ({top}%; under {lim['dull']:g}%{for_}): mix may sound "
+                     f"dull/muffled")
+        if b.get("high", 0) > lim["harsh"]:
+            w.append(f"lots of energy above 6 kHz ({b['high']}%; over {lim['harsh']:g}%{for_}): may sound harsh/hissy")
     if rep.get("stereo_correlation") is not None and rep["stereo_correlation"] < 0.1:
         w.append(f"stereo correlation {rep['stereo_correlation']}: phasey/wide image, may collapse in mono")
     if rep["true_peak_dbtp"] > -0.1:

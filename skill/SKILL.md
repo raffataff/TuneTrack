@@ -146,6 +146,19 @@ reharmonised cadence, drums opened up).
 | Lo-fi / chill | 70-90, swing | ii7-V7-Imaj7, m9 chords | [epiano], soft drums with swing 0.3-0.5, [saturator] and [filter] on the master |
 | Action / EDM | 120-150 | Minor, four-on-the-floor | [drums] or a kit, [reese_bass]/[analog_bass], [saw_pluck] arps, [supersaw] leads, bass and pads ducked from the kick (sidechain) |
 | Puzzle / casual | 100-130 | Major, playful chromatic passing tones | [mallet], [pluck], pizzicato patches, staccato bass |
+| Rock | 100-160 | Mixolydian, minor pentatonic, power chords | Sampled kit, bass locked to the kick, doubled rhythm guitars, a lead line; humanised |
+| Metal | 90-220 | Minor, Phrygian, power chords | Double kick, palm-muted chugs doubled by the bass, harmonised leads; quantised tight |
+| Jazz | 55-200+, swing | ii-V-I, 7ths and extensions | Upright bass walking, ride and brushes, rootless piano comping, sax or trumpet |
+| Hip hop | 85-95 swung, or 130-150 half-time | 2-4 chord minor loops | Hard kick and snare, 808 or [sub_bass] with drive, one loop, trap hat rolls |
+| Celtic / medieval | Reels 100-120, jigs 6/8 | Dorian, Mixolydian, drones | Fiddle, whistle, harp, bodhran; AABB dance tunes with ornaments; no kit |
+| Western / country | 60-100 (spaghetti), 90-140 (country) | Andalusian minor, or I-IV-V | Twangy guitar, whistle, trumpet, gallop on toms; or boom-chick guitar, banjo, fiddle |
+| East Asian | Free to 170 | In, yo, Chinese pentatonic | Koto or guzheng, shakuhachi or erhu, taiko; bends, space, heterophony |
+| Funk / soul / disco | 95-128 | Dominant 9 vamps, ii-V | Interlocking 16ths, slap bass, clav, choppy guitar, horn stabs; disco four on the floor |
+| Pop | 90-128 | I-V-vi-IV, a climbing pre-chorus | Lean modern production, hook-first topline, every section adds something |
+| Latin | 85-210 by style | Montunos, Andalusian cadence, minor loops | Clave first, congas, timbales, tumbao bass, piano montuno, horns; or tango, reggaeton, flamenco |
+| Reggae / ska / dub | 65-140 | 2-4 chord riddims | One drop, off-beat skank and organ bubble, the bass as the melody, dub delays and drop-outs |
+| Blues | 50-180 | 12-bar dominant 7ths, blue notes | Shuffle swing, call and response, bends, turnarounds, harmonica, piano or guitar |
+| Anime / J-pop / JRPG | 120-190 (endings 70-110) | Royal road IV-V-iii-vi, 2 chords a bar, key lifts | A-B-sabi form, busy melodic bass, kime hits, strings or synths on a rock or pop band |
 
 ## 6. Mix and master
 

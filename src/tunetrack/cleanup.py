@@ -163,7 +163,7 @@ def _old_entries(folder: Path, days: float, dry_run: bool) -> dict:
 def sweep(days: float = 7.0, dry_run: bool = True) -> dict:
     """Everything TuneTrack can rebuild or no longer needs, across every project:
     renders  - each session's cached renders no live project would read (cleanup() above; never fresh ones)
-    takes    - folders of takes that are over (accepted or closed) and ended `days` ago or more
+    takes    - files of takes that are over (accepted or closed) and ended `days` ago or more (take.json stays)
     auditions- instrument/gear preview WAVs in the library untouched for `days`
     previews - scratch check runs in output/_preview untouched for `days`
     Songs, open or handed-in takes, renders/, patches, instruments, knowledge, lessons, the app profile and the
