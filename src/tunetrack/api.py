@@ -748,11 +748,84 @@ def _pan_value(v, notes: list | None = None) -> float:
     raise ValueError(f"pan {x:g} is out of range: pan is -1 (left) .. 1 (right)")
 
 
+def _is_modo(dev: Device | None) -> bool:
+    """A MODO DRUM kit: the instrument whose pieces can play on outputs of their own."""
+    if dev is None or dev.type != "vst3":
+        return False
+    name = dev.name
+    if dev.patch:
+        try:
+            name = plugins.get_patch(dev.patch).get("plugin", name)
+        except KeyError:
+            return False
+    return "modo drum" in str(name).lower()
+
+
+def _split_kit(p: Project, t: Track, notes: list[str]) -> list[str]:
+    """Split a MODO DRUM track over the kit's outputs, the standard way (modo.SPLIT_GROUPS): one output track per
+    group (Kick, Snare, Hat, Toms, Cymbals, OH, Room, Perc) right after it, all into a bus named "<track> Bus"
+    that goes where the track went. The MIDI stays on the track; its own strip keeps what MODO does not send
+    out (its FX returns), into the bus too. Returns the names of the tracks made."""
+    from . import modo
+    if engine.outputs_of(p, t):
+        return []
+    made = []
+    bus = next((x for x in p.tracks if x.kind == "bus" and x.name.lower() == f"{t.name} bus".lower()), None)
+    if bus is None:
+        bus = Track(id=p.new_id("t"), name=f"{t.name} Bus", kind="bus", output=t.output, role=t.role or "drums",
+                    layer=t.layer, color=t.color)
+        made.append(bus.name)
+    t.output = bus.id
+    at = p.tracks.index(t) + 1
+    for i, group in enumerate(modo.SPLIT_GROUPS):
+        name = f"{t.name} {group}"
+        while any(x.name.lower() == name.lower() for x in p.tracks):
+            name += "'"
+        o = Track(id=p.new_id("t"), name=name, kind="output", output=bus.id, role=t.role or "drums", layer=t.layer,
+                  color=t.color, feed={"track": t.id, "bus": i + 1, "group": group})
+        p.tracks.insert(at + i, o)
+        made.append(o.name)
+    if bus not in p.tracks:
+        p.tracks.insert(at + len(modo.SPLIT_GROUPS), bus)
+    kick = _kit_kick(p, t)
+    if kick is not None and (moved := _rekey(p, t.id, kick.id)):
+        notes.append(f"sidechain keys on '{t.name}' now key from '{kick.name}' ({', '.join(moved)})")
+    try:
+        from .engine import resolve_device
+        inst = resolve_device(t.instrument, p, True)
+        if inst and inst.get("state"):
+            notes += modo.route_state(Path(inst["state"]).read_bytes(),
+                                      {g: i + 1 for i, g in enumerate(modo.SPLIT_GROUPS)})[1]
+    except Exception:  # noqa: BLE001 - the notes are a courtesy
+        pass
+    notes.append(f"'{t.name}' is split over the kit's outputs: mix each piece on its own track "
+                 f"({', '.join(made[-len(modo.SPLIT_GROUPS):] if made else [])}), the kit as a whole on "
+                 f"'{bus.name}'. Write the drum notes on '{t.name}'; its own strip keeps only MODO's FX returns.")
+    return made
+
+
+def _unsplit_kit(p: Project, t: Track) -> list[str]:
+    """Remove the output tracks of a split kit; the kit plays whole on its own strip again."""
+    gone = engine.outputs_of(p, t)
+    for o in gone:
+        _rekey(p, o.id, t.id)  # a key on a piece hears the whole kit again
+        p.tracks.remove(o)
+        for x in p.tracks:
+            x.sends = [s for s in x.sends if s["to"] != o.id]
+            if x.output == o.id:
+                x.output = "master"
+    return [o.name for o in gone]
+
+
 def track_add(name: str, instrument=None, kind: str = "midi", project: str | None = None, volume_db: float = 0.0,
               pan: float = 0.0, role: str | None = None, layer: str | None = None, output: str = "master",
-              color: str | None = None, fx: list | None = None) -> dict:
+              color: str | None = None, fx: list | None = None, split: bool | None = None) -> dict:
+    """split (a MODO DRUM kit, on by default): each piece of the kit on an output track of its own (_split_kit)."""
     notes: list[str] = []
     pan = _pan_value(pan, notes)
+    if kind == "output":
+        raise ValueError("output tracks come from splitting a MODO DRUM kit: track_add(..., instrument=<kit>) or "
+                         "track_update(<kit track>, split=True)")
     with _Edit(project) as p:
         if any(t.name.lower() == name.lower() for t in p.tracks):
             raise ValueError(f"A track named {name!r} already exists")
@@ -766,16 +839,21 @@ def track_add(name: str, instrument=None, kind: str = "midi", project: str | Non
             _check_builtin(d)
             t.fx.append(d)
         p.tracks.append(t)
+        made = []
+        if kind == "midi" and _is_modo(t.instrument) and split is not False:
+            made = _split_kit(p, t, notes)
     return {"track": t.id, "name": t.name, "instrument": t.instrument.label() if t.instrument else None,
-            **({"notes": notes} if notes else {})}
+            **({"made": made} if made else {}), **({"notes": notes} if notes else {})}
 
 
 def track_update(track: str, project: str | None = None, name: str | None = None, instrument=None,
                  volume_db: float | None = None, pan: float | None = None, mute: bool | None = None,
                  solo: bool | None = None, output: str | None = None, sends: list | None = None,
                  role: str | None = None, layer: str | None = None, color: str | None = None,
-                 instrument_params: dict | None = None, input: list | int | None = None) -> dict:
+                 instrument_params: dict | None = None, input: list | int | None = None,
+                 split: bool | None = None) -> dict:
     """sends: [{"to": "Reverb", "db": -12}] replaces the send list. instrument_params merges into the instrument.
+    split (MODO DRUM kits): True puts each piece on an output track of its own, False removes them.
     input (audio tracks): the interface input it records, from 1 (2, or [1, 2] for a stereo pair; 0 = none).
     volume_db / pan on a track whose fader is automated moves its whole curve by the change (answer: `moved`)."""
     moved = {}
@@ -801,6 +879,9 @@ def track_update(track: str, project: str | None = None, name: str | None = None
         if instrument is not None:
             t.instrument = parse_device(instrument)
             _check_builtin(t.instrument)
+            if engine.outputs_of(p, t) and not _is_modo(t.instrument):
+                notes.append(f"removed the kit's output tracks ({', '.join(_unsplit_kit(p, t))}): "
+                             f"the new instrument plays on '{t.name}' itself")
         if instrument_params:
             if not t.instrument:
                 raise ValueError("track has no instrument")
@@ -821,12 +902,23 @@ def track_update(track: str, project: str | None = None, name: str | None = None
             t.output = to.id if to else "master"
         if sends is not None:
             t.sends = [{"to": p.track(s["to"]).id, "db": float(s.get("db", -12))} for s in sends]
-    return {"track": t.id, "name": t.name, **({"moved": moved} if moved else {}), **({"notes": notes} if notes else {})}
+        made = []
+        if split is True:
+            if t.kind != "midi" or not _is_modo(t.instrument):
+                raise ValueError(f"'{t.name}' is not a MODO DRUM kit: only those split over outputs")
+            made = _split_kit(p, t, notes)
+            if not made:
+                notes.append(f"'{t.name}' is already split")
+        elif split is False and engine.outputs_of(p, t):
+            notes.append(f"removed {', '.join(_unsplit_kit(p, t))}: the whole kit plays on '{t.name}'")
+    return {"track": t.id, "name": t.name, **({"made": made} if made else {}), **({"moved": moved} if moved else {}),
+            **({"notes": notes} if notes else {})}
 
 
 def track_remove(track: str, project: str | None = None) -> dict:
     with _Edit(project) as p:
         t = p.track(track)
+        with_it = _unsplit_kit(p, t)  # a split kit's output tracks go with it
         p.tracks.remove(t)
         unkeyed = []
         for o in p.tracks:
@@ -839,6 +931,8 @@ def track_remove(track: str, project: str | None = None) -> dict:
                     f.sidechain = None
                     unkeyed.append(f"{owner} fx {i} ({f.label()})")
     res: dict = {"removed": t.name}
+    if with_it:
+        res["also_removed"] = with_it
     if unkeyed:
         res["warnings"] = [f"{u} lost its sidechain key '{t.name}'. A plugin whose external sidechain switch is still "
                            f"on won't react to anything now: give it a new key or turn the switch off "
@@ -915,14 +1009,35 @@ def _sidechain_device_check(dev: Device) -> None:
         raise ValueError(f"{entry['name']} has no sidechain input (it takes {entry['inputs']} input channels)")
 
 
-def _sidechain_key(p: Project, owner: str, ref) -> str | None:
-    """Resolve the sidechain source for an effect on `owner` (track name/id or "master") to a track id."""
+def _kit_kick(p: Project, t: Track) -> Track | None:
+    """The Kick output of a split MODO kit track (None when it is not split)."""
+    return next((o for o in engine.outputs_of(p, t) if (o.feed or {}).get("group") == "Kick"), None)
+
+
+def _rekey(p: Project, old: str, new: str) -> list[str]:
+    """Point every sidechain keyed from track `old` at track `new`; the effects moved, as "<owner> fx <i>"."""
+    moved = []
+    for owner, chain in [(o.name, o.fx) for o in p.tracks] + [("master", p.master.get("fx", []))]:
+        for i, f in enumerate(chain):
+            if isinstance(f, Device) and f.sidechain == old:
+                f.sidechain = new
+                moved.append(f"{owner} fx {i}")
+    return moved
+
+
+def _sidechain_key(p: Project, owner: str, ref, notes: list[str] | None = None) -> str | None:
+    """Resolve the sidechain source for an effect on `owner` (track name/id or "master") to a track id. A split
+    MODO kit keys from its Kick output: the kit track's own strip only has the kit's FX returns."""
     if ref in (None, "", "none", False):
         return None
     key = p.track(ref)
     if key.kind == "bus":
         raise ValueError(f"'{key.name}' is a bus. A sidechain key must be a MIDI or audio track (its own sound, "
                          f"before its fader)")
+    if (kick := _kit_kick(p, key)) is not None:
+        if notes is not None:
+            notes.append(f"keyed from '{kick.name}': the split kit's own strip only has its FX returns")
+        key = kick
     if owner != "master":
         t = p.track(owner)
         if t.id == key.id:
@@ -983,7 +1098,7 @@ def fx_add(track: str, device, project: str | None = None, index: int | None = N
         switch, notes = _sidechain_switches(dev, True)
         dev.params.update(switch)
     with _Edit(project) as p:
-        dev.sidechain = _sidechain_key(p, track, sidechain)
+        dev.sidechain = _sidechain_key(p, track, sidechain, notes)
         notes += _eq_notes(p, dev)
         chain = _fx_chain(p, track)
         chain.insert(len(chain) if index is None else int(index), dev)
@@ -1065,7 +1180,7 @@ def fx_update(track: str, index: int, project: str | None = None, params: dict |
         if replace is not None:
             dev = chain[int(index)] = new
         if sidechain is not None or replace is not None:
-            dev.sidechain = _sidechain_key(p, track, key)
+            dev.sidechain = _sidechain_key(p, track, key, notes)
         dev.params.update(switch)
         if params:
             dev.params.update(params)

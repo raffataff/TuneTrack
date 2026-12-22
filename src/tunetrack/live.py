@@ -322,6 +322,7 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
     guide: a level in dB for the picture's own sound (dialogue, effects) under the music, on a strip of its own
     that goes past the master straight to the output: heard while playing live, never in a render."""
     r = Renderer(p, progress)
+    r.multi_out = True  # the engine plays a split kit's outputs whichever renderer renders offline
     sr, tm = r.sr, r.tm
     warnings: list[str] = list(eqmap.warnings(p))
 
@@ -478,6 +479,9 @@ def strip_source(r: Renderer, t: Track, spec: dict, warnings: list[str]) -> dict
     (Renderer.sfz_in_engine); everything else is hosted."""
     p, tm, sr = r.p, r.tm, r.sr
     inst = spec.get("instrument")
+    if t.kind == "output":  # an output of another strip's instrument (Session.cpp builds it after that strip)
+        return {"kind": "output", "of": spec["feed"]["track"], "bus": int(spec["feed"]["bus"]), "source": None,
+                "fx": fx_chain(p, t.fx, f"track '{t.name}'", warnings)}
     if t.kind == "audio":
         source = {"type": "stem", "file": _audio_stem(r, p, t, spec)}
     elif inst["type"] == "sfz" and r.sfz_in_engine:
@@ -496,6 +500,8 @@ def strip_source(r: Renderer, t: Track, spec: dict, warnings: list[str]) -> dict
         source = {**{k: inst.get(k) for k in ("type", "path", "shell", "state", "params", "name")},
                   "events": _events(p, t, tm, sr, int(inst.get("channel", 1)) - 1),
                   "channel": int(inst.get("channel", 1)) - 1}
+        if inst.get("outs"):
+            source["outs"] = True
     if t.kind != "audio" and t.instrument is not None and t.instrument.automation:
         where = f"track '{t.name}' instrument"
         if inst["type"] == "sfz":
@@ -629,7 +635,9 @@ class Engine:
             self.ready.update(res["device"])  # the device may have changed rate to match the project
         # strips that have notes: a render in which one of them is silent started too early. Switched-off strips
         # count only when their audio is tapped (Engine.render's `taps`).
-        self.expect = {t["id"]: (t["name"], t["on"]) for t in spec["tracks"] if (t["source"] or {}).get("events")}
+        # An instrument split over its outputs ("outs") may be silent on its own strip: the ready probe hears it.
+        self.expect = {t["id"]: (t["name"], t["on"]) for t in spec["tracks"]
+                       if (t.get("source") or {}).get("events") and not (t.get("source") or {}).get("outs")}
         return res
 
     def play(self, from_sample: int | None = None, loop: bool | None = None) -> dict:

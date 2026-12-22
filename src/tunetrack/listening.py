@@ -179,9 +179,15 @@ def _band_label(bands: list[int]) -> str:
 
 
 def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], frame_bars: np.ndarray,
-            in_song: np.ndarray) -> tuple[dict, list[dict], list[str]]:
-    """Per-track signal-to-rest ratio in its main bands, and pairs of tracks fighting for one octave band."""
-    names = list(spectra)
+            in_song: np.ndarray, groups: set[str] | None = None,
+            family: dict[str, str] | None = None, quiet: set[str] | None = None) -> tuple[dict, list[dict], list[str]]:
+    """Per-track signal-to-rest ratio in its main bands, and pairs of tracks fighting for one octave band.
+    groups: buses that tracks are routed into (their sound is those tracks again: never "the rest" of them).
+    family: name -> kit, for the tracks of one split drum kit (each hears the others as mic bleed, not as rivals:
+    a piece is measured against what is outside its kit, and two pieces of one kit are never a fighting pair).
+    quiet: measured, but never warned about (a kit's FX returns and its support mics: under the rest by design)."""
+    groups, family, quiet = groups or set(), family or {}, quiet or set()
+    names = [n for n in spectra if n not in groups]
     if not names:
         return {}, [], []
     total = sum(spectra[n].oct for n in names)
@@ -210,15 +216,20 @@ def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], fram
         on = own > own.max() * 1e-4  # while it plays (within 40 dB of its own peak)
         if on.sum() < 5:
             continue
-        rest = T[on][:, main].sum(axis=1) - own[on]
+        others = [m for m in names if m != n and not (family.get(n) and family.get(m) == family[n])]
+        if len(others) < len(names) - 1:  # a piece of a split kit: the rest is what is outside the kit
+            rest = sum((spectra[m].oct[live][on][:, main].sum(axis=1) for m in others), np.zeros(int(on.sum())))
+        else:
+            rest = T[on][:, main].sum(axis=1) - own[on]
         smr = float(np.median(10 * np.log10((own[on] + EPS) / (np.maximum(rest, 0) + EPS))))
         smr = max(-60.0, min(60.0, smr))
-        cover = max((m for m in names if m != n), key=lambda m: float(spectra[m].oct[live][on][:, main].sum()),
-                    default=None)
+        cover = max(others, key=lambda m: float(spectra[m].oct[live][on][:, main].sum()), default=None)
         info = {"band": _band_label(main), "vs_rest_db": round(smr, 1)}
         if smr < 0 and cover:
             info["covered_by"] = cover
         tracks[n] = info
+        if n in quiet:
+            continue
         if n in leads and smr < -3:
             warns.append(f"'{n}' (lead) sits {-smr:.0f} dB under the rest of the mix in its main band "
                          f"({info['band']}), mostly under '{cover}': raise it, EQ-dip '{cover}' there, or move one "
@@ -234,6 +245,8 @@ def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], fram
     pairs = []
     for i, a in enumerate(parts):
         for b in parts[i + 1:]:
+            if family.get(a) and family.get(a) == family.get(b):
+                continue
             both = (share[a] >= 0.25) & (share[b] >= 0.25) & significant
             frac = both.mean(axis=0)
             k = int(np.argmax(frac))
@@ -825,7 +838,14 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
     # masking
     if span:
         in_song = in_song & (fbeats >= span[0]) & (fbeats < span[1])
-    mask_tracks, pairs, mwarn = masking(spectra, buses, leads, fbars, in_song)
+    # group buses (something is routed into them) and the tracks of each split drum kit
+    groups = {label[t.id] for t in p.tracks if t.kind == "bus" and t.id in label
+              and any(x.output == t.id for x in p.tracks)}
+    family = {label[t.id]: (t.feed or {}).get("track") or t.id for t in p.tracks if t.id in label
+              and (t.kind == "output" or any((x.feed or {}).get("track") == t.id for x in p.tracks))}
+    quiet = {label[t.id] for t in p.tracks if t.id in label and family.get(label[t.id])
+             and (t.feed or {}).get("group") not in ("Kick", "Snare")}  # a split kit is heard by its kick and snare
+    mask_tracks, pairs, mwarn = masking(spectra, buses, leads, fbars, in_song, groups, family, quiet)
     warns += mwarn
 
     # per-track loudness and dynamics, as delivered, over the bars asked for

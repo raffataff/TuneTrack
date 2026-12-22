@@ -39,6 +39,12 @@ Then, in any project: *"use TuneTrack to generate some menu music for this proje
 | **Built-in synths** | 23 Faust synths: supersaw, pads, strings, brass, basses, Karplus-Strong plucks, FM keys/bells/mallets, chiptune channels, organ, GM drum machine | `synth:<name>` |
 | **VST3 directly** | Instruments that make sound with default settings (e.g. MODO DRUM) | `vst3:<name>` |
 
+**MODO DRUM multi-out.** A MODO kit track is split over the kit's outputs by default, the way you would route it in
+MODO's mixer in Cubase: TuneTrack sets each mixer channel's output in the kit and adds output tracks `<kit> Kick`, `Snare`,
+`Hat`, `Toms`, `Cymbals`, `OH`, `Room` and `Perc` (each with its own fader, inserts and sends) into a `<kit> Bus`. The notes stay
+on the kit track. `track_add(..., split=False)` keeps one stereo kit; `track_update(track, split=True/False)` changes it later.
+Multi-out plays in the engine; the DawDreamer renderer plays the whole kit on the kit track and says so.
+
 **Capturing patches.** HALion Sonic, Groove Agent, BBC Symphony Orchestra, Spitfire LABS and most romplers load empty, so an
 agent can't use them until you've saved some sounds:
 

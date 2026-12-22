@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import struct
 import time
 from collections import OrderedDict
@@ -82,6 +83,16 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
         return {"type": "vst3", "path": entry["path"], "host": entry["host"], "shell": entry.get("shell"),
                 "state": state, "params": dev.params, "name": entry["name"], **extra}
     raise ValueError(f"Unknown device type {dev.type!r}")
+
+
+def outputs_of(p: Project, t: Track) -> list[Track]:
+    """The output tracks fed by `t`'s instrument (a MODO DRUM kit split over its outputs), in track order."""
+    return [x for x in p.tracks if x.kind == "output" and (x.feed or {}).get("track") == t.id]
+
+
+def feeds_outputs(spec: dict | None) -> bool:
+    """True when a track's render spec plays its instrument with the outputs switched on."""
+    return bool(((spec or {}).get("instrument") or {}).get("outs"))
 
 
 def device_state_path(p: Project, rel: str) -> str:
@@ -624,6 +635,8 @@ class Renderer:
             self.by = engine_stamp()
             self.sfz_in_engine = engine_plays_sfz()
         self._fx_eng = None  # the engine bus and master chains render in, kept for one run() or export()
+        # an instrument's extra outputs (a split MODO DRUM kit) play only in the engine; live.build_spec sets it
+        self.multi_out = self.backend == "engine"
 
     def _worker_only(self, spec: dict) -> bool:
         """A job the worker renders whoever renders the rest: an SFZ instrument with no inserts, when the engine
@@ -678,10 +691,18 @@ class Renderer:
         if t.kind == "midi":
             if not t.instrument or not any(c.notes for c in t.clips if not c.muted):
                 return None
-            spec["instrument"] = resolve_device(t.instrument, self.p, True)
+            spec["instrument"] = self._split(t, resolve_device(t.instrument, self.p, True))
             spec["clips"] = [c.to_json() for c in t.clips if not c.muted]
             for c in spec["clips"]:
                 c.pop("name", None), c.pop("color", None), c.pop("id", None)
+        elif t.kind == "output":
+            # one output of another track's instrument: what that instrument plays, heard on output `bus`
+            feed = t.feed or {}
+            src = next((x for x in self.p.tracks if x.id == feed.get("track")), None)
+            ps = self.track_spec(src) if src is not None and src.kind == "midi" else None
+            if not feeds_outputs(ps):
+                return None
+            spec.update(instrument=ps["instrument"], clips=ps["clips"], feed={"track": src.id, "bus": int(feed.get("bus", 1))})
         elif t.kind == "audio":
             clips = [c for c in t.clips if not c.muted and c.kind == "audio"]
             if not clips:
@@ -689,6 +710,26 @@ class Renderer:
             spec["clips"] = [{**c.to_json(), "mtime": (self.p.root / c.file).stat().st_mtime_ns
                               if c.file and (self.p.root / c.file).exists() else None} for c in clips]
         return spec
+
+    def _split(self, t: Track, inst: dict | None) -> dict | None:
+        """A MODO DRUM kit with output tracks: its state routed so each group plays on its output (modo.route_state),
+        and its outputs switched on ("outs"). A state already routed so (one saved from the plugin's window) is used
+        as it is, so the plugin is not reloaded."""
+        outs = {x.feed["group"]: int(x.feed.get("bus", 1)) for x in outputs_of(self.p, t) if (x.feed or {}).get("group")}
+        if not outs or not self.multi_out or not inst or inst.get("type") != "vst3" \
+                or "modo drum" not in str(inst.get("name", "")).lower() or not inst.get("state"):
+            return inst
+        from . import modo
+        raw = Path(inst["state"]).read_bytes()
+        want, _notes = modo.route_state(raw, outs)
+        if modo.routing(want) == modo.routing(raw):
+            return {**inst, "outs": True}
+        f = self.cache / f"modo-split-{hashlib.sha1(want).hexdigest()[:16]}.state"
+        if not f.exists():
+            tmp = f.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(want)
+            os.replace(tmp, f)
+        return {**inst, "state": str(f), "outs": True}
 
     def render_track(self, t: Track, spec: dict) -> tuple[np.ndarray, dict]:
         """A track's audio before the fader (instrument and inserts), from the cache or rendered now."""
@@ -797,6 +838,21 @@ class Renderer:
                 out["tracks"][tid] = {"error": str(e)}
         if not strips:
             return out
+        # an output track needs the instrument it comes from in its engine: that track joins the batch, untapped,
+        # when it is not rendered itself (cached, or not heard)
+        extra: set[str] = set()
+        for tid, s in list(strips.items()):
+            of = s.get("of")
+            if s.get("kind") != "output" or not of or of in strips:
+                continue
+            try:
+                src = next(x for x in self.p.tracks if x.id == of)
+                strips[of] = {"id": of, "name": src.name, "kind": src.kind,
+                              **live.strip_source(self, src, self.track_spec(src), [])}
+                extra.add(of)
+            except Exception as e:  # noqa: BLE001
+                out["tracks"][tid] = {"error": f"its instrument track did not load: {e}"}
+                del strips[tid]
 
         # groups: a track and every track whose audio keys one of its inserts render in one engine
         parent = {tid: tid for tid in strips}
@@ -819,6 +875,9 @@ class Renderer:
                     keys[kid] = f
                 else:
                     d["key"] = "silent"
+        for tid, s in strips.items():
+            if s.get("kind") == "output" and s.get("of") in strips:
+                parent[find(tid)] = find(s["of"])
         groups: dict[str, list[str]] = {}
         for tid in strips:
             groups.setdefault(find(tid), []).append(tid)
@@ -827,7 +886,7 @@ class Renderer:
         self._engine_threads = engine_threads(workers)
         loads: list[list[str]] = [[] for _ in range(workers)]
         cost = {"vst3": 3, "sfz": 2}
-        weight = lambda ids: sum(cost.get(strips[i]["source"].get("type"), 1) for i in ids)  # noqa: E731
+        weight = lambda ids: sum(cost.get((strips[i].get("source") or {}).get("type"), 1) for i in ids)  # noqa: E731
         for ids in sorted(groups.values(), key=weight, reverse=True):
             min(loads, key=weight).extend(ids)
 
@@ -838,8 +897,11 @@ class Renderer:
                 if any(d.get("key") == kid for i in ids for d in strips[i]["fx"]):
                     group.append({"id": kid, "name": kid, "kind": "audio", "source": {"type": "stem", "file": f},
                                   "fx": []})
-            res = self._engine_render(self._engine_spec(group), {i: jobs[i][2] for i in ids}, names, None)
+            res = self._engine_render(self._engine_spec(group), {i: jobs[i][2] for i in ids if i not in extra},
+                                      names, None)
             for i in ids:
+                if i in extra:
+                    continue
                 info = out["tracks"][i]
                 if res.get("error"):
                     info["error"] = res["error"]
@@ -983,6 +1045,12 @@ class Renderer:
             report["sidechains"] = [f"{o}: {d.label()} <- {names.get(kid, kid)}" for o, d, kid in keyed]
         report["warnings"] += sidechain_switch_warnings(p)
         report["warnings"] += eqmap.warnings(p)
+        if not self.multi_out:
+            for t in sources:
+                if t.kind == "midi" and outputs_of(p, t):
+                    report["warnings"].append(
+                        f"track '{t.name}' plays its whole kit on its own strip and its output tracks are silent: "
+                        f"the '{self.backend}' renderer has no multi-out (the engine has)")
         specs = {}
         missing: list[str] = []  # tracks with notes that are not in the mix: first in the warnings, and `missing`
         for t in audible + key_only:
@@ -1014,7 +1082,7 @@ class Renderer:
                 pre[t.id] = audio
                 report["tracks"][t.name] = {"render": "cached" if info["cached"] else f"{info.get('seconds')}s",
                                             **analysis.stem_stats(audio)}
-                if float(np.abs(audio).max(initial=0)) < 1e-4:
+                if float(np.abs(audio).max(initial=0)) < 1e-4 and not feeds_outputs(specs.get(t.id)):
                     report["warnings"].append(
                         f"track '{t.name}' rendered SILENT though it has notes - instrument loaded no sound "
                         f"(empty plugin slot? capture a patch with a program loaded) or notes out of its range")
@@ -1375,6 +1443,10 @@ def soloed_sources(p: Project) -> set[str]:
     """Ids of the source (non-bus) tracks that play given the solo buttons. Soloing a bus plays every track that
     feeds it, directly or through other buses (via output or sends). No solo anywhere = every track."""
     sources = [t for t in p.tracks if t.kind != "bus"]
+    # an output track (one output of a split kit) is muted with its instrument's track, and soloed with it
+    by_id = {t.id: t for t in p.tracks}
+    feeder = {t.id: by_id.get((t.feed or {}).get("track")) for t in sources if t.kind == "output"}
+    sources = [t for t in sources if not (feeder.get(t.id) is not None and feeder[t.id].mute)]
     soloed = [t for t in p.tracks if t.solo]
     if not soloed:
         return {t.id for t in sources}
@@ -1395,7 +1467,8 @@ def soloed_sources(p: Project) -> set[str]:
                     wanted.add(b.id)
                     grow = True
         keep |= {t.id for t in sources if targets(t) & wanted}
-    return keep
+    keep |= {t.id for t in sources if feeder.get(t.id) is not None and feeder[t.id].id in keep}
+    return keep & {t.id for t in sources}
 
 
 def _safe(name: str) -> str:

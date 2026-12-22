@@ -198,7 +198,7 @@ class Device:
 class Track:
     id: str
     name: str
-    kind: str = "midi"  # midi | audio | bus
+    kind: str = "midi"  # midi | audio | bus | output
     instrument: Device | None = None
     clips: list[Clip] = field(default_factory=list)
     fx: list[Device] = field(default_factory=list)
@@ -213,6 +213,9 @@ class Track:
     role: str | None = None  # instrument family for range checks, e.g. "violin", "cello", "bass"
     color: str | None = None
     input: list[int] | None = None  # audio: the interface inputs it records, from 1 ([1] mono, [1, 2] a stereo pair)
+    # output: the track whose instrument feeds it, which of its outputs (1 = Out 3-4) and what plays there:
+    # {"track": id, "bus": 1, "group": "Kick"} (a MODO DRUM kit split over its outputs, modo.SPLIT_GROUPS)
+    feed: dict | None = None
 
     def to_json(self) -> dict:
         d: dict = {"id": self.id, "name": self.name, "kind": self.kind}
@@ -231,7 +234,7 @@ class Track:
             d["fx"] = [f.to_json() for f in self.fx]
         if self.automation:
             d["automation"] = {k: [[_r(b), _r(v)] for b, v in sorted(pts)] for k, pts in self.automation.items()}
-        for k in ("layer", "role", "color", "input"):
+        for k in ("layer", "role", "color", "input", "feed"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
         d["clips"] = [c.to_json() for c in sorted(self.clips, key=lambda c: c.start)]
@@ -248,7 +251,8 @@ class Track:
                    output=d.get("output", "master"), sends=list(d.get("sends", [])),
                    automation={k: [list(p) for p in v] for k, v in d.get("automation", {}).items()},
                    layer=d.get("layer"), role=d.get("role"), color=d.get("color"),
-                   input=[int(c) for c in d["input"]] if d.get("input") else None)
+                   input=[int(c) for c in d["input"]] if d.get("input") else None,
+                   feed=dict(d["feed"]) if d.get("feed") else None)
 
     @property
     def end(self) -> float:
