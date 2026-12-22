@@ -62,6 +62,8 @@ palette; [name] is a built-in synth, real patches come first when the genre is a
 - Anime, J-pop, JRPG: 120-190 | royal road IV-V-iii-vi, key lifts | A-B-sabi form, busy bass, kime hits"""
 
 PRODUCER = """Craft: what you decide.
+For a soundtrack, cue_catalog checks a plan against its earlier cues. Check again with the written score,
+then save the accepted cue with the same soundtrack and cue ID. Give deliberate variations a shared theme.
 Form by what the brief asks for (set it with markers and project_set(loop=...)). The forms below are examples,
 not the menu: any piece in any genre is in scope, and its own conventions (a rock song's verses, choruses and
 solo, a jazz head and solos, a march's trio) are yours to use. They are starting points, not limits: the brief's length, form and ambition win. Plan the whole piece at the size asked - a 4-minute piece is 4
@@ -173,6 +175,8 @@ pattern() tokens: chord degrees 1 3 5 7 9, 8 10 12 an octave up, 5- / 3+ octave 
 - hold, 1> accent."""
 
 ARRANGER = """Craft: a sketch becomes an ensemble that sounds performed.
+Use phrasing_report on a line that sounds stiff. Inspect its bar:beat examples, CC11 movement and velocity
+span; compare="session" in a take measures how your changes affected the line.
 - The melody and the chord track are the Composer's: build around them, do not rewrite them. A melody that does
   not work in the ensemble is a message to the Composer, with the bars.
 - Registers: bass below C3, harmony C3-C5, the melody above or clearly apart from what accompanies it. Intervals

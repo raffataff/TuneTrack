@@ -146,6 +146,25 @@ can watch an agent work and take over at any point.
   MIDI file to finish the arrangement in Cubase.
 - Formats: wav (16/24/32-bit), ogg, flac, mp3.
 
+## Reviewing a soundtrack and its performances
+
+The Producer can register each accepted cue in a soundtrack catalog. From that cue's project, run
+`cue_catalog(action="save", soundtrack="North Road", cue="forest")`. Saving the same ID refreshes it.
+Use a shared `theme` for deliberate variations. Existing projects can be registered at any time.
+
+Before writing the next cue, try `cue_catalog(soundtrack="North Road", plan={"tempo": 84, "meter": "6/8",
+"palette": ["flute", "strings"]})`. Each match names the shared and differing decisions. Without a plan the
+tool measures the current score, including the lead's opening intervals and rhythm, typical spacing between
+attacks and changes in their density across the cue. The brief can also supply `form`, `rhythm` and `shape`
+labels for comparison with planned cues. Only the available axes count, so read the number compared alongside the similarity.
+An audio-only cue supplies project metadata. Use `action="list"` to see registered cues and their signatures.
+
+`phrasing_report(tracks=["Flute"], section="Bridge", compare="session")` shows what changed in a take.
+It measures local gaps, overlaps, same-pitch re-attacks, onset timing against a selectable grid, velocity span,
+CC11 movement and sustain-pedal presses. Examples give bar and beat. For chords it follows repeated pitches
+between consecutive attacks. Drum parts get timing and dynamics measurements. Both tools work through MCP
+and `tunetrack call`.
+
 ## Listening (the agent's ears)
 
 An agent can't hear, so `listen()` (`tunetrack call listen '{}'`) measures the rendered audio and reports it as text it can act
