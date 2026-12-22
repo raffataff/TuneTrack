@@ -23,7 +23,8 @@ Workflow:
    harmony("i VI III VII", section="A") per section (roman numerals in the key, or symbols "Am7 F/A G").
 3. track_add(name, instrument=..., role=...) per part. instrument: "patch:<id>" (real VST3 sound - preferred for
    acoustic/orchestral), "sfz:<path>", "synth:<preset>" (built-in Faust synths; great for electronic/chiptune),
-   "vst3:<plugin>" (only if it makes sound without a patch, e.g. MODO DRUM). Add buses (kind="bus") for shared
+   "vst3:<plugin>" (only if it makes sound without a patch, e.g. MODO DRUM). A MODO DRUM kit comes split over its
+   outputs: notes on the kit track, mixing on "<kit> Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc". Add buses (kind="bus") for shared
    reverb and route with sends.
 4. Write music: write() with TTN notation for melodies/counterlines, chords() for voice-led harmony, pattern()
    for arps/basslines/ostinatos, drums() for grooves, cc() for dynamics swells (CC1/CC11 on orchestral patches).
@@ -371,28 +372,32 @@ def redo(project: str | None = None) -> dict:
 @tool
 def track_add(name: str, instrument: Any = None, kind: str = "midi", volume_db: float = 0.0, pan: float = 0.0,
               role: str | None = None, layer: str | None = None, output: str = "master", fx: list | None = None,
-              project: str | None = None) -> dict:
+              split: bool = True, project: str | None = None) -> dict:
     """Add a track. kind: midi | audio | bus. instrument (midi): "patch:<id>", "synth:<preset>", "sfz:<path>",
     "vst3:<plugin>" or {"type","name","patch","params"}. role: instrument family used for range checks
     (violin, cello, horn, bass, pad, drums ...). layer: adaptive-music layer name for render(layers=True).
     fx: ["builtin:eq", "eq:ssl", "vst3:TDR Nova", "patch:<fx patch id>"]. output: "master" or a bus track.
-    pan: -1 (left) .. 1 (right)."""
-    return api.track_add(name, instrument, kind, project, volume_db, pan, role, layer, output, None, fx)
+    pan: -1 (left) .. 1 (right).
+    A MODO DRUM kit is split over its outputs unless split=False: output tracks "<name> Kick", Snare, Hat, Toms,
+    Cymbals, OH, Room, Perc (each with its own fader, inserts and sends) into a bus "<name> Bus". Write the notes
+    on the kit track; mix on the output tracks."""
+    return api.track_add(name, instrument, kind, project, volume_db, pan, role, layer, output, None, fx, split)
 
 
 @tool
 def track_update(track: str, name: str | None = None, instrument: Any = None, instrument_params: dict | None = None,
                  volume_db: float | None = None, pan: float | None = None, mute: bool | None = None,
                  solo: bool | None = None, output: str | None = None, sends: list[dict] | None = None,
-                 role: str | None = None, layer: str | None = None, input: Any = None,
+                 role: str | None = None, layer: str | None = None, input: Any = None, split: bool | None = None,
                  project: str | None = None) -> dict:
     """Change a track. sends: [{"to": "Reverb", "db": -10}] (replaces sends). instrument_params merge into the
     instrument (built-in synth params like {"cutoff": 900, "release": 1.2}, or VST3 params by name). Effects are
     not set here: fx_add, then fx_update. input (audio tracks): the interface input it records, from 1
     ([1, 2] = a stereo pair, 0 = none). pan: -1 (left) .. 1 (right). On a track with volume_db or pan automation, a
-    new value moves the whole curve by the change."""
+    new value moves the whole curve by the change. split (MODO DRUM kit tracks): True puts each piece on an output
+    track of its own, False removes them (the whole kit on the kit track again)."""
     return api.track_update(track, project, name, instrument, volume_db, pan, mute, solo, output, sends, role,
-                            layer, None, instrument_params, input)
+                            layer, None, instrument_params, input, split)
 
 
 @tool

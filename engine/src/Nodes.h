@@ -396,7 +396,7 @@ private:
 class MeterNode : public TtProcessor
 {
 public:
-    MeterNode() : TtProcessor ("meter", 2, 2) {}
+    explicit MeterNode (int channels = 2) : TtProcessor ("meter", channels, channels) {}
 
     bool on = false;  // message thread, offline only (see MidiSourceNode::startProbe)
     double sum = 0.0;
@@ -410,7 +410,7 @@ public:
         if (! on)
             return;
         const int n = buf.getNumSamples();
-        for (int c = 0; c < juce::jmin (2, buf.getNumChannels()); ++c)
+        for (int c = 0; c < buf.getNumChannels(); ++c)
         {
             const float* x = buf.getReadPointer (c);
             for (int i = 0; i < n; ++i)

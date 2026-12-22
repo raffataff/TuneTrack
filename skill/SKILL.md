@@ -29,7 +29,8 @@ Before writing a note, find out what the music is for:
 - Acoustic/orchestral parts need real samples: use `patch:<id>` (e.g. HALion, BBC Symphony Orchestra, Spitfire LABS patches)
   or `sfz:<path>`. Built-in synths are excellent for electronic, synthwave, chiptune, ambient and lo-fi, and fine as support layers.
 - VST3 instruments like HALion Sonic and Groove Agent load **empty**: without a patch they render silence (render warns you).
-  MODO DRUM works without a patch.
+  MODO DRUM works without a patch. A MODO kit track is split over the kit's outputs automatically (`split=False` to keep
+  one stereo kit): write the notes on the kit track, mix on "<kit> Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" into "<kit> Bus".
 - If the palette the brief needs is missing (for example orchestral strings with no string patch or SFZ), say so plainly and
   offer: (a) the user captures patches (`patch_capture` opens the plugin window; only while they're at the computer), (b) installing
   a free library (README lists some), or (c) a stylised synth version. Don't pass a synth off as an orchestra.
@@ -184,6 +185,15 @@ reharmonised cadence, drums opened up).
     strip's E/G types and its compressor/gate are also available that way. Keep Nova's "EQ Auto Gain" Off, or render
     levels stop meaning anything.
 - Pan for width (harp left, second violins right, hats slightly off-centre). Keep bass and kick centred.
+- A split MODO kit is a miked kit: "Drums Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" all into "Drums Bus".
+  - Balance OH and Room first, then the close mics under them. Leave pans at 0 (MODO places the pieces).
+  - Inserts: Kick hpf 30-40, dip 300-500 (mid bell), click on the high shelf at 3-5 kHz, compressor attack 0.02-0.03. Snare hpf 80-100, body
+    150-250, crack 4-6 kHz, ratio 3-4. Hat/Cymbals hpf 300-500. Toms hpf 60-80, dip 400. OH hpf 150-250, little
+    compression. Room squashed for energy (ratio 8+, fast attack).
+  - Sends: reverb from Snare, Toms, Perc (a touch of OH in sparse music); none from Kick, Hat, Cymbals, Room. Parallel
+    punch: a "Drums Crush" bus with a heavy compressor, fed by sends from Kick, Snare and Room, output into "Drums Bus".
+  - Glue compressor and final EQ on "Drums Bus". Duck the bass from "Drums Kick" (a key on "Drums" goes there
+    itself). Put nothing on "Drums": it carries only MODO's FX returns.
 - Loudness: the master is normalised to `target_lufs` (default -16). Background/menu cues often sit at -18 to -20; battle at -14 to -16.
 - The user's VST3 effects (SSL, TDR Nova, Waves, Valhalla) can go on tracks, buses or the master via `fx_add`; set parameters by name
   with display text (`{"Mix": "100 %", "LowCut": "200 Hz"}`). Some start neutral and do nothing until you set them (SSL X-Comp's

@@ -394,8 +394,11 @@ document.querySelectorAll("#tabs button[data-tab]").forEach((b) => b.onclick = (
 // The source tracks a solo elsewhere keeps silent (engine.soloed_sources): soloing a bus plays whatever feeds it,
 // directly or through other buses. Empty with no solo anywhere. Shown dimmed in the headers and on the console.
 window.soloSilenced = function (tracks) {
+  // an output track (one output of a split drum kit) is silent with its kit track's mute, and soloed with it
+  const feedOf = (t) => t.feed && (t.feed.id || t.feed.track);
+  const kitMuted = new Set(tracks.filter((t) => feedOf(t) && tracks.some((k) => k.id === feedOf(t) && k.mute)).map((t) => t.id));
   const soloed = tracks.filter((t) => t.solo);
-  if (!soloed.length) return new Set();
+  if (!soloed.length) return kitMuted;
   const targets = (t) => new Set([t.output_id || t.output, ...(t.sends || []).map((s) => s.id || s.to)].filter(Boolean));
   const meets = (t, set) => [...targets(t)].some((x) => set.has(x));
   const keep = new Set(soloed.filter((t) => t.kind !== "bus").map((t) => t.id));
@@ -405,7 +408,8 @@ window.soloSilenced = function (tracks) {
     for (const b of tracks) if (b.kind === "bus" && !wanted.has(b.id) && meets(b, wanted)) { wanted.add(b.id); grow = true; }
   }
   if (wanted.size) for (const t of tracks) if (t.kind !== "bus" && meets(t, wanted)) keep.add(t.id);
-  return new Set(tracks.filter((t) => t.kind !== "bus" && !keep.has(t.id)).map((t) => t.id));
+  for (const t of tracks) if (feedOf(t) && keep.has(feedOf(t))) keep.add(t.id);
+  return new Set(tracks.filter((t) => t.kind !== "bus" && (!keep.has(t.id) || kitMuted.has(t.id))).map((t) => t.id));
 };
 
 function drawHeaders() {
@@ -419,7 +423,9 @@ function drawHeaders() {
     if (hushed.has(t.id) && !t.mute) el.title = "Silent: another track is soloed";
     el.style.setProperty("--track-color", trackColor(t, i));
     if (lay[i].h !== L) el.style.setProperty("--track-height", lay[i].h + "px");
-    const inst = t.kind === "midi" ? (t.instrument ? instLabel(t.instrument) : "no instrument") : t.kind;
+    const kit = t.feed && S.doc.tracks.find((k) => k.id === (t.feed.id || t.feed.track));
+    const inst = t.kind === "midi" ? (t.instrument ? instLabel(t.instrument) : "no instrument")
+      : t.kind === "output" ? `${t.feed?.group || "output"} out of ${kit ? kit.name : "?"}` : t.kind;
     el.innerHTML = `<div class="name" title="${esc(t.name)}">${esc(t.name)}</div>
       <div class="btns"><button class="m ${t.mute ? "on" : ""}" title="Mute">M</button><button class="s ${t.solo ? "on" : ""}" title="Solo">S</button>${window.Tracking?.headerButtons(t) || ""}</div>
       <div class="inst" title="${esc(inst)}">${window.Tracking?.headerInst(t) || esc(inst) + (t.role ? " · " + esc(t.role) : "")}</div>

@@ -477,7 +477,7 @@ def test_tools_are_listed_without_schema_labels_and_still_check_their_arguments(
     props = tools["task_add"].input_schema["properties"]
     assert {"seat", "title"} <= set(props) and props["title"] == {"type": "string"}  # a parameter, not a label
     assert tools["track_update"].input_schema["required"] == ["track"]
-    assert sum(len(json.dumps(t.input_schema)) for t in tools.values()) < 30700  # 29,700 plus 1,000 for the two cue-review tools
+    assert sum(len(json.dumps(t.input_schema)) for t in tools.values()) < 30850  # 29,700 plus 1,000 for the two cue-review tools and 150 for split on track_add/update
 
     async def call(name, args):
         return await mcp_server.mcp.call_tool(name, args)

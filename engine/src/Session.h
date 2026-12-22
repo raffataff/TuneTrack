@@ -119,12 +119,12 @@ private:
         std::map<int, float> preParams;
         // a hosted plugin: what its identity is made of (adopt makes it again), and the edits made in its window
         juce::String keyHead, path, shell;
-        bool instrument = false, keyed = false;
+        bool instrument = false, keyed = false, outs = false;
         std::shared_ptr<ParamWatch> watch;
         bool windowed = false;  // its window is open, or was and what was done in it is not saved yet
         int savedGen = 0;
     };
-    struct Strip { Graph::Node::Ptr head, tap, fader; };
+    struct Strip { Graph::Node::Ptr head, tap, fader, inst; };  // inst: an instrument whose outputs feed other strips
     struct ProbeWant { juce::String slot, ref; Graph::Node::Ptr midi, meter; int channel, note, velocity; };
     class EditorWindow;
 

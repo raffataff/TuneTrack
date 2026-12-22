@@ -22,12 +22,13 @@ namespace
 {
 // What makes a hosted plugin the same device from one spec to the next: the plugin and the state it was given.
 // Its settings are not part of it: they are set on the instance as they change.
-juce::String vst3Identity (const juce::String& path, const juce::String& shell, const juce::String& state, bool instrument, bool keyed)
+juce::String vst3Identity (const juce::String& path, const juce::String& shell, const juce::String& state, bool instrument, bool keyed,
+                           bool outs)
 {
     juce::String id = "vst3|" + path + "|" + shell + "|" + state + "|";
     if (state.isNotEmpty())
         id << juce::File (state).getLastModificationTime().toMilliseconds();
-    id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "");
+    id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "") << (outs ? "m" : "");
     return id;
 }
 
@@ -295,6 +296,22 @@ std::unique_ptr<juce::AudioPluginInstance> Session::loadPlugin (const juce::var&
         }
         trace ("buses: ins " + juce::String (inst->getTotalNumInputChannels()) + " outs " + juce::String (inst->getTotalNumOutputChannels()));
     }
+    if (instrument && flag (dev, "outs", false))
+    {
+        // "outs": the instrument's extra outputs (a drum kit's Out 3-4, 5-6 ...) feed strips of their own. Only asked
+        // for an instrument known to take it (MODO DRUM): touching an instrument's buses crashes HALion Sonic.
+        auto layout = inst->getBusesLayout();
+        for (int i = 1; i < layout.outputBuses.size(); ++i)
+            if (layout.outputBuses.getReference (i).isDisabled())
+            {
+                auto set = inst->getBus (false, i)->getDefaultLayout();
+                layout.outputBuses.getReference (i) = set.isDisabled() ? juce::AudioChannelSet::stereo() : set;
+            }
+        if (! inst->setBusesLayout (layout))
+            for (int i = 1; i < inst->getBusCount (false); ++i)
+                if (auto* bus = inst->getBus (false, i)) bus->enable (true);
+        trace ("outs: " + juce::String (inst->getBusCount (false)) + " buses, " + juce::String (inst->getTotalNumOutputChannels()) + " channels");
+    }
     if (! instrument)  // never touch an instrument's buses: it crashes HALion Sonic
     {
         if (! keyed && inst->getTotalNumInputChannels() > 2)
@@ -528,7 +545,7 @@ Session::Slot* Session::device (const juce::String& owner, const juce::String& r
     {
         const auto state = str (dev, "state");
         const auto keyHead = owner + "|" + (building != &graph ? "lane|" : "");
-        auto* s = take (owner, vst3Identity (str (dev, "path"), str (dev, "shell"), state, instrument, keyed), ref,
+        auto* s = take (owner, vst3Identity (str (dev, "path"), str (dev, "shell"), state, instrument, keyed, flag (dev, "outs", false)), ref,
                         [&] (juce::String& e) { return loadPlugin (dev, instrument, keyed, e); });
         if (s == nullptr)
             return nullptr;
@@ -538,6 +555,7 @@ Session::Slot* Session::device (const juce::String& owner, const juce::String& r
         s->shell = str (dev, "shell");
         s->instrument = instrument;
         s->keyed = keyed;
+        s->outs = flag (dev, "outs", false);
         if (s->watch == nullptr)
         {
             s->watch = std::make_shared<ParamWatch>();
@@ -719,6 +737,30 @@ juce::var Session::apply (const juce::var& spec)
     auto gainNode = [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<GainNode>(); };
     auto meterNode = [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<MeterNode>(); };
     auto faderNode = [this] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<FaderNode> (transport); };
+    // the fader, the route and the sends of a strip whose head and tap are built
+    auto finishStrip = [&] (const juce::String& id, const juce::var& t, Strip& strip)
+    {
+        building = &graph;
+        wiring = &wires;
+        if (auto* f = take (id, "fader", id + "/fader", faderNode))
+        {
+            auto p = std::make_shared<FaderParams>();
+            p->db = (float) num (t, "db", 0.0);
+            p->pan = (float) num (t, "pan", 0.0);
+            p->on = flag (t, "on", true);
+            p->volAuto = points (t["vol_auto"]);
+            p->panAuto = points (t["pan_auto"]);
+            static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
+            strip.fader = f->node;
+            link (strip.tap.get(), f->node.get());
+        }
+        strips[id] = strip;
+        routes.push_back ({ id, str (t, "out", "master"), 0.0f, false, 0 });
+        if (auto* sends = t["sends"].getArray())
+            for (int i = 0; i < sends->size(); ++i)
+                if (auto* s = (*sends)[i].getArray(); s != nullptr && s->size() >= 2)
+                    routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i });
+    };
 
     auto buildChain = [&] (const juce::String& id, const juce::var& fxList, Graph::Node::Ptr prev) -> Graph::Node::Ptr
     {
@@ -750,10 +792,16 @@ juce::var Session::apply (const juce::var& spec)
     };
 
     // ---- strips ----
+    std::vector<juce::var> outputs;  // strips fed by another strip's instrument: built once their instrument is
     if (auto* tracks = spec["tracks"].getArray())
         for (auto& t : *tracks)
         {
             const auto id = str (t, "id");
+            if (str (t, "kind") == "output")
+            {
+                outputs.push_back (t);
+                continue;
+            }
             Strip strip;
             Graph::Node::Ptr prev;
             building = &graph;
@@ -769,8 +817,10 @@ juce::var Session::apply (const juce::var& spec)
                 // "input": {"ch": [left, right?], "monitor": bool}: the interface's input joins the strip before
                 // its inserts (heard while monitoring). A strip may have an input and nothing recorded yet.
                 const auto type = str (src, "type");
+                // an instrument with outputs of its own stays in the session's graph, where their strips can reach it
+                const bool outs = type == "vst3" && flag (src, "outs", false);
                 std::shared_ptr<Lane> lane;
-                if (! listens (t["fx"]))
+                if (! listens (t["fx"]) && ! outs)
                 {
                     // computed in a lane of its own, side by side with the others (Lanes.h)
                     if (auto it = lanes.find (id); it != lanes.end())
@@ -797,7 +847,22 @@ juce::var Session::apply (const juce::var& spec)
                         stem->duck = flag (src, "duck", false);
                     const auto instKey = s->key;
                     Graph::Node::Ptr meter;
-                    if (type == "vst3")
+                    const int allOuts = s->node->getProcessor()->getTotalNumOutputChannels();
+                    if (outs)
+                        strip.inst = s->node;
+                    if (type == "vst3" && outs && allOuts > 2)
+                    {
+                        // the ready probe hears every output: a kit routed to its outputs is silent on the main pair
+                        if (auto* mt = take (id, "meter|" + juce::String (allOuts), id + "/meter",
+                                             [allOuts] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+                                             { return std::make_unique<MeterNode> (allOuts); }))
+                        {
+                            for (int c = 0; c < allOuts; ++c)
+                                wiring->push_back ({ { prev->nodeID, c }, { mt->node->nodeID, c } });
+                            prev = meter = mt->node;
+                        }
+                    }
+                    else if (type == "vst3")
                         if (auto* mt = take (id, "meter", id + "/meter", meterNode))
                         {
                             link (prev.get(), mt->node.get());
@@ -876,27 +941,38 @@ juce::var Session::apply (const juce::var& spec)
                 }
                 strip.tap = prev;
             }
-            building = &graph;
-            wiring = &wires;
-            if (auto* f = take (id, "fader", id + "/fader", faderNode))
-            {
-                auto p = std::make_shared<FaderParams>();
-                p->db = (float) num (t, "db", 0.0);
-                p->pan = (float) num (t, "pan", 0.0);
-                p->on = flag (t, "on", true);
-                p->volAuto = points (t["vol_auto"]);
-                p->panAuto = points (t["pan_auto"]);
-                static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
-                strip.fader = f->node;
-                link (strip.tap.get(), f->node.get());
-            }
-            strips[id] = strip;
-            routes.push_back ({ id, str (t, "out", "master"), 0.0f, false, 0 });
-            if (auto* sends = t["sends"].getArray())
-                for (int i = 0; i < sends->size(); ++i)
-                    if (auto* s = (*sends)[i].getArray(); s != nullptr && s->size() >= 2)
-                        routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i });
+            finishStrip (id, t, strip);
         }
+
+    // ---- output strips: {"kind": "output", "of": strip id, "bus": output bus of its instrument (1 = Out 3-4)} ----
+    for (auto& t : outputs)
+    {
+        const auto id = str (t, "id");
+        const auto of = str (t, "of");
+        const int busIndex = (int) num (t, "bus", 1);
+        Strip strip;
+        building = &graph;
+        wiring = &wires;
+        auto it = strips.find (of);
+        auto* inst = it != strips.end() && it->second.inst != nullptr ? it->second.inst->getProcessor() : nullptr;
+        auto* bus = inst != nullptr ? inst->getBus (false, busIndex) : nullptr;
+        if (inst == nullptr && of.isNotEmpty())
+            warnings.add (id + ": no instrument with outputs on strip '" + of + "'; the strip is silent");
+        else if (inst == nullptr)
+            ;  // its instrument's track has nothing to play
+        else if (bus == nullptr || ! bus->isEnabled() || bus->getNumberOfChannels() == 0)
+            warnings.add (id + ": the instrument has no output " + juce::String (busIndex + 1) + "; the strip is silent");
+        else if (auto* h = take (id, "head|" + of + "|" + juce::String (busIndex), id + "/in", gainNode))
+        {
+            const int base = inst->getChannelIndexInProcessBlockBuffer (false, busIndex, 0);
+            const int n = bus->getNumberOfChannels();
+            for (int c = 0; c < 2; ++c)  // a mono output feeds both sides
+                wiring->push_back ({ { it->second.inst->nodeID, base + juce::jmin (c, n - 1) }, { h->node->nodeID, c } });
+            strip.head = h->node;
+            strip.tap = buildChain (id, t["fx"], h->node);
+        }
+        finishStrip (id, t, strip);
+    }
 
     // ---- master ----
     Strip master;
@@ -1403,7 +1479,7 @@ juce::String Session::adopt (const juce::String& ref, const juce::File& file, co
     if (auto err = saveState (ref, file); err.isNotEmpty())
         return err;
     const auto oldKey = at->first;
-    const auto newKey = s.keyHead + vst3Identity (s.path, s.shell, stateName, s.instrument, s.keyed) + "#0";
+    const auto newKey = s.keyHead + vst3Identity (s.path, s.shell, stateName, s.instrument, s.keyed, s.outs) + "#0";
     if (newKey != oldKey)
     {
         if (slots.count (newKey) > 0)

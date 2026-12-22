@@ -21,6 +21,7 @@ window.TTCables = (() => {
   const fxLabel = (f) => { const n = String(f.name || f.type || "?"); return f.type === "builtin" ? n[0].toUpperCase() + n.slice(1) : n; };
   const subLine = (t) => t.kind === "midi" ? (t.instrument ? instLabel(t.instrument) : "No instrument")
     : t.kind === "audio" ? "Audio · " + (t.input && t.input.length ? "In " + t.input.join("+") : "no input")
+    : t.kind === "output" ? (t.feed?.group || "Output") + " · out of " + ((tracks().find((k) => k.id === (t.feed?.id || t.feed?.track)) || {}).name || "?")
     : "Bus · " + tracks().filter((x) => x.output === t.id || (x.sends || []).some((s) => s.to === t.id)).length + " sources";
   const peakOf = (id) => {
     const st = eng(); if (!st || st.audition || !st.peaks) return 0;

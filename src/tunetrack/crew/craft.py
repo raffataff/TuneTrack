@@ -241,6 +241,9 @@ SOUND = """Craft: the right instrument for the part.
 - HALion Sonic and Groove Agent load empty: "vst3:<plugin>" without a patch renders silence. MODO DRUM plays
   without one, but its kits are patches tagged "modo drum" (each with its kit name and style in the patch name):
   pick the kits that suit the genre and audition a few against the groove instead of using the default.
+  A MODO kit track comes split over the kit's outputs by itself: notes go on the kit track, each piece plays on
+  "<kit> Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" into "<kit> Bus". Leave the split alone (split=False only
+  when the brief wants one plain stereo kit); a new kit on the same track keeps the split.
 - Every part is written before you choose: choose against what it plays (range, short fast notes or long lines,
   how loud and how soft).
   Shortlist by tag and name, then audition([...]) the shortlist in one call (up to 12; phrase="melody", "bass",
@@ -306,6 +309,19 @@ MIX = """Craft: balance first, then tone, then space.
   3-4, attack 0.005, release 0.1, makeup back to level. Drums with crest_db under 8 are squashed: undo or soften what
   is on them. To control a part but keep its punch: attack 0.02-0.03 lets the hit through. Parallel punch on drums:
   ratio 6-10, fast attack, mix 0.3-0.5.
+- A split MODO kit ("Drums" -> "Drums Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" -> "Drums Bus") is a miked kit:
+  - Balance: OH and Room first (the kit as a whole), then the close mics up under them, kick and snare most.
+  - Inserts per piece (eq:ssl for rock, synthwave and EDM, eq:nova when it should stay clean): Kick hpf 30-40, dip
+    300-500 (mid bell), click on the high shelf at 3-5 kHz, compressor attack 0.02-0.03 to keep the beater. Snare hpf 80-100, body 150-250, crack
+    4-6 kHz, compressor ratio 3-4. Hat and Cymbals hpf 300-500, tame 8-10 kHz if harsh. Toms hpf 60-80, dip 400.
+    OH hpf 150-250, light or no compression. Room: the one to squash for energy (ratio 8+, fast attack), hpf 100.
+  - Sends: reverb from Snare, Toms and Perc (and a little OH in sparse music); none from Kick, Hat, Cymbals or Room,
+    which have their own space. Parallel punch: a bus "Drums Crush" (heavy compressor, mix 1) fed by sends from
+    Kick, Snare and Room, routed into "Drums Bus".
+  - "Drums Bus": the glue compressor (below) and a final tone EQ. Fader moves for the whole kit go here.
+  - Pan stays 0: MODO already places each piece. Key a bass or pad duck from "Drums Kick" (a key on "Drums"
+    moves there by itself). Nothing goes on "Drums" itself: it holds only MODO's FX returns.
+  - An empty piece (-200 dB in render) is played with another one (the track_add notes say which): leave it.
 - Glue: a bus holding the drums (or the whole band) with a gentle compressor, ratio 2, attack 0.03, release 0.2-0.4,
   taking 1-3 dB; "vst3:SSL Native Bus Compressor 2" for rock, synthwave and EDM. The master limiter handles peaks:
   a master compressor only for glue, ratio 2 or less. Orchestral, ambient and cosy music keeps its dynamics - tame
