@@ -773,6 +773,10 @@ def _mix_pass(rep: dict) -> dict:
     return {"mix_pass": note, **rep}
 
 
+cue_catalog = tool(api.cue_catalog)
+phrasing_report = tool(api.phrasing_report)
+
+
 @tool
 def score(start: Any = None, end: Any = None, section: str | None = None, tracks: list[str] | None = None,
           check: bool = True, project: str | None = None) -> dict:

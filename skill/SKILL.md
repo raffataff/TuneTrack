@@ -211,6 +211,10 @@ reharmonised cadence, drums opened up).
    `harmony_warnings` and a piano-roll PNG. **Read the PNG** to check the form, density and register spread.
 2. `render()`. Act on every warning: silent track (no patch loaded), mud, dull or harsh top end, peaks, limiter working hard, loop
    seam. Unchanged tracks are cached, so iterate freely.
+   For cues in the same game, use `cue_catalog(soundtrack=..., plan={...})` before writing and check again
+   without a plan after arranging. Save accepted cues with `action="save"`; reuse a theme for variations.
+   For stiff MIDI parts, `phrasing_report(tracks=[...], section=...)` locates gaps, overlaps and repeated attacks.
+   From a take, add `compare="session"` for changes against the accepted arrangement.
 3. `listen()`: your ears. It measures the rendered audio, not the notes, and catches what the notes can't show you:
    - `energy_arc`, `sections`, `bar_lufs`: does each section do what the form says? B should differ from A in level, brightness,
      density or who leads (`tracks_db`, `most_present`); builds rise bar by bar; the loop's last bar flows into its first.
