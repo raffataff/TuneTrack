@@ -16,9 +16,10 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from . import analysis, config, edit, engine, eqmap, generators, notation, plugins, synths, theory, tracking
-from . import clipedit, warp
+from . import clipedit, cues, phrasing, warp
 from . import harmony as harm
 from . import picture as pic
 from .model import Clip, Device, Note, Project, Track, project_lock, redo as _redo, session_root, undo as _undo
@@ -2280,6 +2281,79 @@ def analyze(project: str | None = None, images: bool = True, start=None, end=Non
                 data, sr = sf.read(files[0], dtype="float32", always_2d=True)
                 rep["spectrogram_png"] = analysis.spectrogram_png(data.T, sr, out / "spectrogram.png")
     return rep
+
+
+def cue_catalog(action: str = "check", soundtrack: str | None = None, cue: str | None = None,
+                plan: dict | None = None, theme: str | None = None, project: str | None = None) -> dict:
+    """List, check or save cues for one soundtrack (defaults to brief.game). Check a plan before composing with
+    key, tempo, meter, palette (roles/device labels), lead, form, rhythm or shape. A score check reads the latter
+    three labels from the brief and measures the notes, opening motif and density from the arrangement.
+    Save registers the accepted session, even from a take. Reuse its cue ID to refresh it. Give variations the same
+    theme to mark intentional similarities. Only shared, available axes contribute to the reported similarity."""
+    if action not in {"list", "check", "save"} or (plan is not None and action != "check"):
+        raise ValueError("Use list, check (optionally with plan), or save")
+    needs_score = action == "save" or (action == "check" and plan is None)
+    p = load(project) if (needs_score or not soundtrack or project) else None
+    if action == "save" and session_root(p.path) != p.path:
+        p = Project.load(session_root(p.path))
+    soundtrack = soundtrack or (p.brief.get("game") if p else None)
+    if not isinstance(soundtrack, str) or not soundtrack.strip():
+        raise ValueError("Pass soundtrack or set brief.game to the soundtrack name")
+    sig = cues.plan_signature(plan) if plan is not None else {}
+    if needs_score:
+        sig = cues.signature(p)
+        if action == "save" and "palette" not in sig and not any(
+            t.kind == "audio" and not t.mute and any(not c.muted for c in t.clips) for t in p.tracks
+        ):
+            raise ValueError("Write or import a cue before registering it")
+    return cues.catalog(soundtrack, action, cue or (session_root(p.path).name if p else ""), sig, theme)
+
+
+def phrasing_report(tracks: list[str] | None = None, start: Any = None, end: Any = None, section: str | None = None,
+                    compare: str | None = None, grid: float = 0.25, project: str | None = None) -> dict:
+    """Measure MIDI articulation, velocity, CC11, sustain and timing against grid (quarter-note beats).
+    Tracks default to unmuted MIDI parts. Gaps and overlaps within 350 ms count, touching within 3 ms.
+    Compare with another project/take, or compare="session" in a take. Deltas are current minus baseline."""
+    if not math.isfinite(grid) or grid <= 0:
+        raise ValueError("grid must be a positive number of beats")
+    p = load(project)
+    s, e = _span(p, start, end, section, through=True)
+    selected = [p.track(ref) for ref in tracks] if tracks else [t for t in p.tracks if t.kind == "midi" and not t.mute]
+    if any(t.kind != "midi" for t in selected):
+        raise ValueError("Phrasing is measured on MIDI tracks")
+    rows = [phrasing.measure(p, t, s, e, grid) for t in selected]
+    result = {"project": p.name, "revision": p.rev, "grid_beats": grid, "tracks": rows}
+    if compare:
+        root = session_root(p.path)
+        if compare == "session":
+            other = Project.load(root)
+        elif Path(compare).name == compare and (root / "takes" / compare / "project.json").is_file():
+            other = Project.load(root / "takes" / compare)
+        else:
+            other = load(compare)
+        baseline_start, baseline_end = _span(other, start, end, section, through=True)
+        same_session = session_root(p.path).resolve() == session_root(other.path).resolve()
+
+        def identity(t):
+            return t.id if same_session else t.name.casefold()
+
+        before = {identity(t): t for t in other.tracks if t.kind == "midi" and (tracks or not t.mute)}
+        if not same_session:
+            names = [t.name.casefold() for t in other.tracks if t.kind == "midi" and (tracks or not t.mute)]
+            current_names = [t.name.casefold() for t in selected]
+            if len(set(current_names)) != len(current_names) or any(names.count(n) > 1 for n in current_names):
+                raise ValueError("Comparing separate projects requires a unique name for each selected MIDI track")
+        for t, row in zip(selected, rows):
+            old = before.pop(identity(t), None)
+            if old is None:
+                row["comparison"] = "added"
+                continue
+            base = phrasing.measure(other, old, baseline_start, baseline_end, grid)
+            row["delta"] = {k: round(v - base[k], 2) for k, v in row.items()
+                            if type(v) in (int, float) and type(base[k]) in (int, float)}
+        result.update(baseline=other.name, baseline_revision=other.rev,
+                      baseline_only=[] if tracks else [t.name for t in before.values()])
+    return result
 
 
 def score(start=None, end=None, section: str | None = None, tracks: list | None = None, check: bool = True,
