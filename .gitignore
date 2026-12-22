@@ -18,6 +18,8 @@ library/audition/
 library/auditions/
 library/instruments/
 library/sound-assets/
+# the cue catalog: measurements of your own songs
+library/cues.sqlite3*
 library/vst3/
 # patches made from the locally installed free plugins in library/vst3/
 library/patches/surge-xt-*
