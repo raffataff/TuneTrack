@@ -90,6 +90,21 @@ def test_move_by_and_rows(tmp_path):
     assert api.load().clip(out["created"][0])[1].start == 8
 
 
+def test_rows_skip_the_buses(tmp_path):
+    """The Desk shows the buses under every other track, so a clip dragged one lane down goes to the next track."""
+    _proj(tmp_path)
+    api.track_add("Hall", kind="bus")
+    api.track_add("A", "synth:pluck")
+    api.track_add("Echo", kind="bus")
+    api.track_add("B", "synth:pluck")
+    with api._Edit(None) as p:
+        p.track("A").clips.append(Clip(id="m1", start=0, length=4, notes=[Note(60, 0, 1)]))
+    api.clip_edit("m1", "move", rows=1)
+    assert api.load().clip("m1")[0].name == "B"
+    api.clip_edit("m1", "move", rows=-9)  # stops at the first track, not at the bus above it
+    assert api.load().clip("m1")[0].name == "A"
+
+
 # ---- trim -------------------------------------------------------------------------------------------------------
 
 def test_trim_audio_offset_and_clamp(tmp_path):

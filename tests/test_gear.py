@@ -67,7 +67,7 @@ def _sfz(folder: Path, name: str) -> Path:
 
 def test_catalog_lists_builtin_synths_and_effects_that_parse_device_accepts():
     items = gear.catalog()["items"]
-    for name in synths.SYNTHS:
+    for name in (s for s in synths.SYNTHS if s != "drums"):  # the old drum machine: only for songs that have it
         it = next(i for i in items if i["id"] == f"synth:{name}")
         assert it["kind"] == "instrument"
         assert api.parse_device(it["id"], instrument=True).name == name
@@ -188,7 +188,7 @@ def test_catalog_items_carry_maker_and_type(studio, monkeypatch):
     assert (piano["maker"], piano["type"]) == ("MyLib", "Piano / Keys")
     cello = _item(cat, f"sfz:{vsco}")
     assert (cello["maker"], cello["type"]) == ("Versilian Studios", "Orchestral")
-    assert _item(cat, "synth:drums")["type"] == "Drums / Percussion"
+    assert _item(cat, "kit:909")["type"] == "Drums / Percussion"
     assert _item(cat, "synth:supersaw")["type"] == "Synth"
     assert _item(cat, "builtin:reverb")["type"] == "Reverb"
     for i in cat["items"]:
@@ -272,7 +272,7 @@ def test_gear_rescan_retry_failed_reaches_the_next_scan(studio, monkeypatch):
 # ---- hearing it ------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("item_id, phrase", [
-    ("synth:drums", "drums"), ("synth:analog_bass", "bass"), ("synth:pad", "chords"),
+    ("kit:boom-bap", "drums"), ("synth:analog_bass", "bass"), ("synth:pad", "chords"),
     ("synth:string_machine", "chords"), ("synth:lead", "melody"),
 ])
 def test_phrase_for_synths(item_id, phrase):
@@ -304,8 +304,8 @@ def test_audition_transposes_to_the_key_but_not_drums():
     in_c = _pitches(gear.audition_project("synth:lead"))
     in_d = _pitches(gear.audition_project("synth:lead", key="D major"))
     assert in_d == [x + 2 for x in in_c]
-    drums_c = _pitches(gear.audition_project("synth:drums"))
-    assert _pitches(gear.audition_project("synth:drums", key="D major")) == drums_c
+    drums_c = _pitches(gear.audition_project("kit:909"))
+    assert _pitches(gear.audition_project("kit:909", key="D major")) == drums_c
 
 
 def test_audition_minor_key_uses_the_minor_phrase():
@@ -333,7 +333,7 @@ def test_audition_effect_is_a_bus_the_epiano_and_drums_play_through():
     bus = next(t for t in p.tracks if t.kind == "bus")
     assert [d.name for d in bus.fx] == ["reverb"]
     sources = [t for t in p.tracks if t.kind != "bus"]
-    assert sorted(t.instrument.name for t in sources) == ["drums", "epiano"]
+    assert sorted(t.instrument.name for t in sources) == ["epiano", "pop"]
     assert all(t.output == bus.id for t in sources)
 
 

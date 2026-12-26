@@ -151,9 +151,9 @@ EARS = {
 }
 
 
-def system(seat: str, in_take: bool, notes: str = "", style: str | None = None) -> str:
-    """What a launched agent is told for its whole run. style: the session's genre style sheet (styles.pick); its
-    section for this seat follows the craft text."""
+def system(seat: str, in_take: bool, notes: str = "", style: str | None = None, style2: str | None = None) -> str:
+    """What a launched agent is told for its whole run. style, style2: the session's genre style sheets
+    (styles.blend); their sections for this seat follow the craft text."""
     r = roles.get(seat)
     text = SEAT.format(title=r.title, room=r.room.lower(), purpose=r.purpose,
                        owns=", ".join(sorted(r.owns)) or "none: you listen and report, you change nothing",
@@ -175,7 +175,7 @@ def system(seat: str, in_take: bool, notes: str = "", style: str | None = None) 
         text += f"\nStanding instructions for this seat from the user:\n{notes.strip()}\n"
     if craft(seat):
         text += "\n" + craft(seat) + "\n"
-    sheet = styles.section(style, seat)
+    sheet = styles.section(style, seat, style2)
     if sheet:
         text += "\n" + sheet + "\n"
     learned = knowledge.brief(seat)

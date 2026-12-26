@@ -273,7 +273,7 @@ const Picture = (() => {
       $("#pcClear").onclick = () => { closeModal(); act("picture", { clear: true }).catch(() => {}); };
       $("#pcExport").onclick = async () => {
         closeModal(); status("rendering the video…", "busy");
-        try { const r = await api("render", { out: S.doc.name.replace(/[^\w\- ]+/g, "_") + "-picture.mp4" }); S.lastRender = r; status("exported"); toast("Video with music: " + r.files[0], true); }
+        try { const r = await api("render", { out: S.doc.name.replace(/[^\w\- ]+/g, "_") + "-picture.mp4" }); S.lastRender = r; S.lastStale = false; audioTag(); status("exported"); toast("Video with music: " + r.files[0], true); }
         catch (e) { toast(e.message); status("export failed", "err"); }
       };
     }

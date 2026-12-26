@@ -6,8 +6,8 @@
 // gear.py is the server's side; app.js gives S, api, act, menu, toast, liveMode and liveES.
 "use strict";
 (() => {
-  const SRC = { patch: "SOUNDS", vst3: "PLUG-INS", sfz: "SFZ", synth: "BUILT-IN", builtin: "BUILT-IN" };
-  const SRC_TIP = { patch: "Saved plugin sounds (patches)", vst3: "VST3 plug-ins", sfz: "SFZ sample instruments",
+  const SRC = { kit: "DRUM KITS", patch: "SOUNDS", vst3: "PLUG-INS", sfz: "SFZ", synth: "BUILT-IN", builtin: "BUILT-IN" };
+  const SRC_TIP = { kit: "TuneTrack's drum kits: every piece can be swapped", patch: "Saved plugin sounds (patches)", vst3: "VST3 plug-ins", sfz: "SFZ sample instruments",
     synth: "TuneTrack's own synths and effects", builtin: "TuneTrack's own synths and effects" };
   // GROUP BY: MAKER (one group per company) or TYPE (what it does); gear.py gives each item its maker and type.
   // TYPE groups come in this order; MAKER groups by name.
@@ -44,7 +44,7 @@
         <div class="gChips" role="group" aria-label="Filter">
           <button data-k="" class="on">ALL</button><button data-k="instrument">INSTRUMENTS</button><button data-k="effect">EFFECTS</button>
           <i></i>
-          <button data-s="" class="on">ANY</button><button data-s="patch" title="${SRC_TIP.patch}">SOUNDS</button><button data-s="vst3" title="${SRC_TIP.vst3}">PLUG-INS</button><button data-s="sfz" title="${SRC_TIP.sfz}">SFZ</button><button data-s="builtin" title="${SRC_TIP.builtin}">BUILT-IN</button>
+          <button data-s="" class="on">ANY</button><button data-s="patch" title="${SRC_TIP.patch}">SOUNDS</button><button data-s="vst3" title="${SRC_TIP.vst3}">PLUG-INS</button><button data-s="kit" title="${SRC_TIP.kit}">DRUMS</button><button data-s="sfz" title="${SRC_TIP.sfz}">SFZ</button><button data-s="builtin" title="${SRC_TIP.builtin}">BUILT-IN</button>
         </div>
         <div class="gChips" role="group" aria-label="Group by">
           <span class="gBy">GROUP BY</span><button data-by="maker" title="One group per company">MAKER</button><button data-by="type" title="Effects by what they do, instruments by kind">TYPE</button>
@@ -99,7 +99,7 @@
     };
     if (groupBy() === "maker") {
       if (rest.length) out.push({ key: "maker", head: "By maker", count: rest.length,
-        groups: grouped(rest, (i) => i.maker || i.by).map((g) => ({ ...g, key: `maker|${g.by}` })) });
+        groups: grouped(rest, (i) => (i.source === "kit" ? (G.src === "kit" ? i.by : "TuneTrack drum kits") : i.maker || i.by)).map((g) => ({ ...g, key: `maker|${g.by}` })) });
     } else {
       for (const kind of ["instrument", "effect"]) {
         const its = rest.filter((i) => i.kind === kind);
@@ -167,7 +167,7 @@
     const phr = ["auto", "melody", "chords", "bass", "drums"].concat(live ? ["keys"] : [])
       .map((p) => `<option value="${p}"${G.phrase === p ? " selected" : ""}>${p === "keys" ? "keys only" : p}</option>`).join("");
     const what = it.source === "patch" ? `${it.kind === "effect" ? "Saved setting" : "Saved sound"} of ${it.by}`
-      : it.source === "sfz" ? `SFZ · ${it.by}` : it.source === "vst3" ? `VST3 ${it.kind}` : `Built-in ${inst ? "synth" : "effect"}`;
+      : it.source === "sfz" ? `SFZ · ${it.by}` : it.source === "vst3" ? `VST3 ${it.kind}` : it.source === "kit" ? `Drum kit · ${it.by}` : `Built-in ${inst ? "synth" : "effect"}`;
     const hear = inst ? (live ? "Loops on the live engine in the project's key and tempo; your MIDI keyboard and KEYS play it too."
       : "Renders a short phrase in the project's key and tempo. Turn LIVE on to loop it and play it yourself.")
       : (live ? "Loops a built-in e-piano and drum kit through it on the live engine." : "Renders a built-in e-piano and drum kit through it.");

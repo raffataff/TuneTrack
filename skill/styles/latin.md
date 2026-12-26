@@ -1,6 +1,7 @@
 ---
 title: Latin
-match: latin, latino, latin pop, salsa, mambo, cha cha, cha cha cha, rumba, son cubano, afro cuban, cuban, timba, tango, reggaeton, dembow, cumbia, merengue, bachata, samba, mariachi, flamenco, spanish guitar, andalusian, fiesta, carnaval, mexican, brazilian
+match: latin, latino, latin pop, salsa, mambo, cha cha, cha cha cha, rumba, son cubano, afro cuban, cuban, timba, tango, reggaeton, dembow, cumbia, merengue, bachata, samba, mariachi, flamenco, spanish guitar, andalusian, mexican, brazilian
+setting: fiesta, carnaval
 about: Clave, conga and a bass that anticipates: Afro-Cuban grooves, tango drama, reggaeton bounce, flamenco fire.
 ---
 
@@ -45,7 +46,7 @@ about: Clave, conga and a bass that anticipates: Afro-Cuban grooves, tango drama
 - Real percussion first (congas, timbales, bongos, guiro, claves, cajon): a GM kit has many of them (conga_hi,
   conga_lo, bongo_hi, timbale_hi, guiro, claves, cowbell are drum names). Piano, nylon or flamenco guitar ([nylon_pluck] as a stand-in),
   trumpet and trombone, accordion for a bandoneon, an upright or electric bass.
-- Reggaeton: [drums] or a sampled kit, [sub_bass] or [analog_bass], [saw_pluck] and [pad].
+- Reggaeton: kit:dmx, kit:808 or a sampled kit, [sub_bass] or [analog_bass], [saw_pluck] and [pad].
 
 ## mix
 - Percussion spread across the stereo field (congas one side, timbales the other, bongos and guiro between),

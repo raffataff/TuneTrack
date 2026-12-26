@@ -1,0 +1,33 @@
+/* The drum kit sheet (drums.js): pieces | dials over the list. The list itself is pickList (sheet.css). */
+.dk { display: grid; grid-template-columns: 250px minmax(0, 1fr); height: 100%; min-height: 0; }
+.dkPieces { overflow: auto; padding: 6px 0 16px; background: var(--face); border-right: 1px solid #000; }
+.dkP { display: grid; grid-template-columns: 8px 82px minmax(0, 1fr); gap: 9px; align-items: center; width: 100%; min-height: 28px; padding: 0 12px;
+  border: none; border-left: 2px solid transparent; border-radius: 0; background: none; text-align: left; font-size: 12.5px; }
+.dkP .lamp { width: 7px; height: 7px; }
+.dkP b { font-weight: 600; color: var(--ink2); white-space: nowrap; }
+.dkP i { font-style: normal; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dkP.whole { min-height: 38px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.dkP.off { opacity: .5; }
+.dkP:hover { background: var(--face3); }
+.dkP.on { background: var(--amber-s); border-left-color: var(--amber); }
+.dkP.on b { color: var(--ink); }
+.dkMain { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; }
+.dkDials { display: grid; grid-template-columns: 96px repeat(8, minmax(0, 1fr)); gap: 14px; align-items: center; padding: 10px 16px; background: var(--face2); border-bottom: 1px solid #000; }
+.dkAt { font-size: 13px; }
+.dkD { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; align-items: baseline; }
+.dkD span { font: 9.5px var(--legend); letter-spacing: var(--legend-sp); text-transform: var(--legend-case); color: var(--muted); }
+.dkD output { font: 11px var(--mono); color: var(--dim); grid-row: 1; grid-column: 2; }
+.dkD input { grid-column: 1 / -1; width: 100%; margin: 0; }
+.dkD.set output { color: var(--amber); }
+.dkList { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+.dkList.withView { grid-template-rows: auto minmax(0, 1fr); }
+.dkView { padding: 8px 12px; background: var(--face); border-bottom: 1px solid #000; }
+.dkView .seg button { height: 26px; padding: 0 14px; font-size: 10px; }
+.dkPick { min-height: 0; }
+.dkKeys { margin-top: 10px; width: 100%; height: 28px; }
+#dkSave { display: flex; gap: 6px; }
+#dkSave input { height: 30px; width: 200px; }
+#dkLoop { height: 30px; }
+#dkBusy { min-width: 0; border: none; background: none; }
+#dkBusy:empty { display: none; }
+@media (max-width: 1240px) { .dkDials { grid-template-columns: repeat(4, minmax(0, 1fr)); } .dkAt { grid-column: 1 / -1; } }

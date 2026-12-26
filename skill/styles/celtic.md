@@ -1,6 +1,8 @@
 ---
 title: Celtic, medieval
-match: celtic, irish, scottish, highland, medieval, renaissance, tavern, inn, bard, minstrel, jig, reel, hornpipe, fiddle, druid, fantasy tavern, fantasy folk, celtic folk, gaelic, breton
+match: celtic, irish, scottish, highland, medieval, renaissance, bard, minstrel, jig, reel, hornpipe, fiddle, druid, fantasy tavern, fantasy folk, celtic folk, gaelic, breton
+loose: tavern
+setting: inn
 about: Fiddle, whistle and harp over a bodhran: dance tunes in Dorian and Mixolydian that circle and lift.
 ---
 

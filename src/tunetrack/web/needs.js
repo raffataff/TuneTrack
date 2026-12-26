@@ -7,7 +7,7 @@
 // Loaded after studio.js and uses its globals (ST, api, esc, h, title, abKeys, wireAb, hush, ...).
 "use strict";
 const TTNeeds = (() => {
-  const { ST, AB, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl, refresh, call } = window.TTStudio;
+  const { ST, AB, h, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl, ticketTakes, optionDo, REPLIES, LISTEN, refresh, call } = window.TTStudio;
   const N = { el: null, cur: null, sig: "", B: null, hear: new Audio(), diffs: {} };
   const VERB = { sign: "LISTEN & SIGN OFF", decide: "LISTEN & DECIDE", confirm: "CONFIRM", plan: "APPROVE PLAN",
     choose: "CHOOSE", unblock: "UNBLOCK", provide: "PROVIDE", answer: "ANSWER", export: "EXPORT", delivered: "FINAL MIX" };
@@ -26,8 +26,8 @@ const TTNeeds = (() => {
     N.cur = id && all.some((a) => a.id === id) ? id : all.some((a) => a.id === N.cur) ? N.cur : (all[0] || {}).id || null;
     const el = Sheet.open({ title: "Needs you", sub: count(all.length), size: "full",
       body: `<div class="ny"><nav class="nyQ" aria-label="Waiting on you"></nav><section class="nyW"></section></div>` });
-    el._stop = () => { hush(); N.hear.pause(); N.el = null; };
-    N.el = el; N.sig = "";
+    el._stop = () => { hush(); N.hear.pause(); N.el = null; clearTimeout(N.shut); };
+    N.el = el; N.sig = ""; N.had = all.length > 0; N.done = false;
     drawQueue(); drawItem();
   }
   const count = (n) => n ? `${n} WAITING ON YOU` : "NOTHING WAITING";
@@ -37,11 +37,17 @@ const TTNeeds = (() => {
     if (!document.contains(N.el)) { N.el = null; return; }
     const all = items();
     N.el.querySelector(".shSub").textContent = count(all.length);
+    // the last one is dealt with: say so, then go back to where you were
+    if (all.length) { N.had = true; N.done = false; clearTimeout(N.shut); }
+    else if (N.had) { N.had = false; N.done = true; clearTimeout(N.shut); N.shut = setTimeout(goBack, 1300); }
+    const gone = N.cur && !all.some((a) => a.id === N.cur);
     if (!all.some((a) => a.id === N.cur)) { N.cur = (all[0] || {}).id || null; N.sig = ""; }
     drawQueue();
+    if (gone) { drawItem(); return; }
     const w = N.el.querySelector(".nyW");
     if (N.sig !== sigOf(all.find((a) => a.id === N.cur)) && !focusedIn(w) && !(N.B && N.B.hold)) drawItem();
   }
+  function goBack() { if (N.el && document.contains(N.el) && !items().length && $("#modal").classList.contains("hidden")) Sheet.close(); }
   const sigOf = (a) => a ? JSON.stringify([a.id, a.title, a.detail, a.options, a.tasks, a.takes,
     (a.tasks || []).map((t) => { const x = taskOf(t); return x && [x.state, x.title, x.detail]; })]) : "none";
   function drawQueue() {
@@ -56,9 +62,11 @@ const TTNeeds = (() => {
     const w = N.el.querySelector(".nyW"), a = items().find((x) => x.id === N.cur);
     N.sig = sigOf(a); N.B = null; N.hear.pause();
     if (!a) {
-      w.innerHTML = `<div class="nyEmpty"><i class="lamp green"></i><b>Nothing is waiting on you.</b>
+      w.innerHTML = N.done ? `<div class="nyEmpty done"><i class="lamp green"></i><b>ALL CLEAR</b><p>That was the last one.</p><i class="nyBackBar"></i></div>`
+        : `<div class="nyEmpty"><i class="lamp green"></i><b>Nothing is waiting on you.</b>
         <p>The crew carries on by itself. Switch SIGN OFF on a seat in the rack to hear its work before it goes on, or use the
-        INVOLVE key in the top bar to set every seat at once.</p></div>`;
+        INVOLVE key in the top bar to set every seat at once.</p><button class="key go" data-k="back">GO BACK</button></div>`;
+      const b = w.querySelector('[data-k="back"]'); if (b) b.onclick = () => Sheet.close();
       return;
     }
     const k = kindOf(a);
@@ -144,17 +152,24 @@ const TTNeeds = (() => {
     if (o.do === "discard" && !confirm(`Discard ${a.take}? Its work stays on disk but is not merged.`)) return;
     foot.querySelectorAll("button").forEach((b) => b.disabled = true);
     try {
-      const tk = a.take && takeOf(a.take), two = foot.querySelector(".nyTwo");
-      if (two && two.checked && o.do === "return" && tk && tk.task) await api("task_update", { task: tk.task, options: 2 }, null);
-      status("answering…", "busy");
-      await api("attention_resolve", { item: a.id, option: o.id, text }, null);
-      status(""); hush();
-      toast(DONE[o.do] ? DONE[o.do](a) : "Answered.", true);
-      refresh(true);
+      const two = foot.querySelector(".nyTwo");
+      await send(a, o, text, two && two.checked);
     } catch (e) {
-      status(""); err.textContent = e.message; err.classList.remove("hidden");
+      err.textContent = e.message; err.classList.remove("hidden");
       foot.querySelectorAll("button").forEach((b) => b.disabled = false);
     }
+  }
+  // the answer itself, from the sheet or from the small panel
+  async function send(a, o, text, two) {
+    const tk = a.take && takeOf(a.take);
+    status("answering…", "busy");
+    try {
+      if (two && o && o.do === "return" && tk && tk.task) await api("task_update", { task: tk.task, options: 2 }, null);
+      await api("attention_resolve", { item: a.id, option: o ? o.id : null, text }, null);
+    } finally { status(""); }
+    hush();
+    toast(o && DONE[o.do] ? DONE[o.do](a) : "Answered.", true);
+    refresh(true);
   }
   const DONE = { pass: (a) => `${a.take} passed to the Producer.`, accept: (a) => `${a.take} merged into the song.`,
     return: (a) => `${a.take || "It"} went back to the ${title(a.from === "producer" ? (takeOf(a.take) || {}).seat || "seat" : a.from)}.`,
@@ -294,7 +309,7 @@ const TTNeeds = (() => {
   function sounds(box, d, B) {
     const midi = d.tracks.map((t, i) => [t, i]).filter(([t]) => t.kind === "midi");
     box.innerHTML = midi.length ? `<div class="nySlots">${midi.map(([t, i]) => {
-      const can = t.instrument && /^(synth|patch|vst3|sfz):/.test(t.instrument), moved = t.new || (t.was && "instrument" in t.was);
+      const can = t.instrument && /^(synth|kit|drum|patch|vst3|sfz):/.test(t.instrument), moved = t.new || (t.was && "instrument" in t.was);
       return `<div class="nySlot ${moved ? "moved" : ""}" style="--c:${trackColor(t, i)}" data-trk="${esc(t.id)}">
         <div class="nm"><b>${esc(t.name)}</b><span>${esc(t.role || "")}${(t.clips || []).length ? "" : " · no part yet"}</span></div>
         <div class="nyInst"><span class="vfd small">${esc(t.instrument || "no instrument")}</span>
@@ -357,7 +372,7 @@ const TTNeeds = (() => {
         <div class="nyTx"><input class="nyTi" data-new="title" placeholder="Add a task to this plan: one outcome, e.g. “A bridge, bars 17-24”">
           <textarea class="nyTd" data-new="detail" rows="1" placeholder="Detail (optional)"></textarea></div>
         <input class="nyDep" data-new="deps" placeholder="after T2…" title="Task ids that must finish first"><button class="key" data-k="add">ADD</button></div>
-      ${(a.changes || []).length ? `<div class="nyAlso"><span class="legend">THE PRODUCER ALSO CHANGED THE SESSION · LIVE NOW, UNDOABLE</span>
+      ${(a.changes || []).length ? `<div class="nyAlso"><span class="legend">THE PRODUCER ALSO CHANGED THE SESSION · IN THE SONG NOW, UNDOABLE</span>
         <ul class="changes">${a.changes.map((c) => { const i = c.indexOf(": "); return `<li><b>${esc(i > 0 ? c.slice(0, i) : c)}</b> ${esc(i > 0 ? c.slice(i + 2) : "")}</li>`; }).join("")}</ul></div>` : ""}
     </div>`;
     body.querySelectorAll(".nyT[data-t] [data-f]").forEach((f) => f.onchange = async () => {
@@ -409,6 +424,112 @@ const TTNeeds = (() => {
     body.querySelectorAll("[data-use]").forEach((b) => b.onclick = () => answer(a, a.options.find((o) => o.id === b.dataset.use), N.el.querySelector(".nyAns")));
   }
 
+  // ---- the small panel in the Studio room: hear it and answer it there; its title opens the sheet for the rest ----
+  const KEY = { pass: "PASS ON", accept: "ACCEPT", discard: "DISCARD", ask: "HEAR AGAIN…", plan_ok: "APPROVE", plan_back: "REVISE…", export: "EXPORT",
+    more: "NOTES…", later: "NOT NOW", ok: "CLEAR", seat: "RESEAT…", edit: "REWRITE…", cancel: "CANCEL TASK", stop: "STOP CREW" };
+  const SURE = { discard: 1, cancel: 1, stop: 1 };  // these ask for a second press
+  function quick(a) {
+    const k = kindOf(a), hear = [], acts = [], stop = a.stage || a.take;
+    if (k === "choose") (a.takes || []).forEach((id, i) => {
+      const o = a.options.find((x) => x.take === id);
+      hear.push([id, letter(i), `Hear option ${letter(i)} (${id})`]);
+      if (o) acts.push({ label: `KEEP ${letter(i)}`, o, tip: `Keep ${((takeOf(id) || {}).name || id)}; the others are put away` });
+    });
+    else if (a.take) hear.push([a.take, "HEAR", `Hear the song with ${a.take} in it`], ["session", "NOW", "The song as it is now, without it. Switching keeps your place."]);
+    else if (k === "export") hear.push(["session", "HEAR", "Hear the song as it is now"]);
+    else if (!stop) {
+      const tks = ticketTakes(a).slice(0, 2);
+      if (tks.length) tks.forEach((id) => hear.push([id, id.toUpperCase(), `Hear the song with ${id} in it`]));
+      else if (a.from !== "you" && LISTEN.test(`${a.title} ${a.detail || ""}`)) hear.push(["session", "HEAR", "Hear the song as it is now"]);
+    }
+    const file = k === "delivered" && (a.files || []).find((f) => /\.(wav|flac|ogg|mp3)$/i.test(f));
+    for (const o of a.options) {
+      if (k === "choose" && o.do === "choose") continue;
+      const note = !!stop && needsText(a, o);
+      acts.push({ label: o.do === "return" ? (k === "choose" ? "NONE…" : note ? "SEND BACK…" : "SEND BACK") : KEY[o.do] || String(o.label).toUpperCase(), o, note,
+        hint: k === "choose" ? "What was wrong with all of them" : HINT[o.do], tip: stop ? explain(a, o) : o.detail || o.label });
+    }
+    if (!stop) {
+      if (!a.options.length) for (const [l, say, more] of a.from === "you" ? [["TRY AGAIN", "Sorted. Try again."]] : REPLIES[LISTEN.test(`${a.title} ${a.detail || ""}`) ? "listen" : "ask"])
+        acts.push({ label: l, say, note: !!more, hint: "What has to change", tip: say });
+      acts.push({ label: "REPLY…", say: "", note: true, hint: "Answer in your own words", tip: "Answer in your own words" });
+    }
+    return { hear, file, acts };
+  }
+  // enough to answer on: the plan's tasks, the Producer's reason, the seat's own summary
+  function gist(a) {
+    const k = kindOf(a), tk = (a.take && takeOf(a.take)) || {};
+    if (k === "plan") {
+      const ts = (a.tasks || []).map(taskOf).filter((t) => t && t.state !== "cancelled"), n = ts.length > 4 ? 3 : 4;
+      return ts.slice(0, n).map((t) => `${title(t.seat)}: ${t.title}`).concat(ts.length > n ? [`+ ${ts.length - n} more`] : []);
+    }
+    const s = k === "confirm" ? (a.proposal || {}).reason : a.take ? tk.summary : k === "choose" || k === "delivered" ? "" : a.detail;
+    return s ? [String(s).split(/\n/)[0]] : [];
+  }
+  function card(a) {
+    const k = kindOf(a), q = quick(a);
+    const el = h(`<article class="nyLine k-${k}" data-id="${esc(a.id)}">
+      <button class="nqOpen" title="Open it on the Needs You sheet: everything about it, and room to change it"><span class="nqTop"><span class="nyVerb k-${k}">${VERB[k]}</span><span class="nyFrom">${esc(from(a))} · ${esc(a.id)}</span><i>⤢</i></span>
+        <b>${esc(a.title)}</b>${gist(a).map((s) => `<span class="nqGist">${esc(s)}</span>`).join("")}</button>
+      <div class="nqKeys">${q.hear.length || q.file ? `<span class="nqHear">${q.hear.map(([t, l, tip]) => `<button class="key" data-ab="${esc(t)}" title="${esc(tip)}">▶ ${esc(l)}</button>`).join("")}${q.file ? `<button class="key" data-file title="Play the final mix">▶ PLAY</button>` : ""}</span>` : ""}
+        ${q.acts.map((x, i) => `<button class="key ${i === 0 && stopKind(a) && k !== "choose" ? "go" : ""} ${x.o && SURE[x.o.do] ? "warn" : ""}" data-act="${i}" title="${esc(x.tip || "")}"><span>${esc(x.label)}</span></button>`).join("")}</div>
+      <div class="nqNote hidden"><textarea rows="2"></textarea><span><button class="key" data-k="no" title="Leave it (Esc)">BACK</button><button class="key go" data-k="send" title="Send it (Enter)">SEND</button></span></div>
+      <div class="nqErr hidden"></div></article>`);
+    const note = el.querySelector(".nqNote"), text = note.querySelector("textarea"), err = el.querySelector(".nqErr"), keys = el.querySelector(".nqKeys");
+    const fail = (m) => { err.textContent = m; err.classList.toggle("hidden", !m); };
+    let cur = null;
+    const go = async (o, say) => {
+      fail(""); el.classList.add("sent"); el.querySelectorAll("button").forEach((b) => b.disabled = true);
+      try { await send(a, o, say); }
+      catch (e) { fail(e.message); el.classList.remove("sent"); el.querySelectorAll("button").forEach((b) => b.disabled = false); }
+    };
+    const shut = () => { note.classList.add("hidden"); keys.classList.remove("hidden"); fail(""); const b = cur != null && keys.querySelector(`[data-act="${cur}"]`); cur = null; if (b) b.focus(); };
+    const fire = () => {
+      const x = q.acts[cur], t = text.value.trim();
+      if (!t) { fail((x.hint || "Write a note").replace(/\.$/, "") + "."); text.focus(); return; }
+      go(x.o || null, x.say ? `${x.say}${t}` : t);
+    };
+    el.querySelector(".nqOpen").onclick = () => open(a.id);
+    keys.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => {
+      const i = +b.dataset.act, x = q.acts[i], lab = b.querySelector("span");
+      if (x.note) { cur = i; text.placeholder = `${(x.hint || "Your note").replace(/\.$/, "")}…`; keys.classList.add("hidden"); note.classList.remove("hidden"); text.focus(); note.scrollIntoView({ block: "nearest" }); return; }
+      if (x.o && SURE[x.o.do] && !b.classList.contains("armed")) {
+        b.classList.add("armed"); lab.textContent = "SURE?";
+        setTimeout(() => { b.classList.remove("armed"); lab.textContent = x.label; }, 2600); return;
+      }
+      if (x.o && !stopKind(a)) optionDo(a, x.o, "", (id, say) => go(x.o, say || ""));
+      else go(x.o || null, x.say || "");
+    });
+    note.querySelector('[data-k="no"]').onclick = shut; note.querySelector('[data-k="send"]').onclick = fire;
+    text.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); shut(); }
+      else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); fire(); }
+    };
+    const f = el.querySelector("[data-file]"); if (f) f.onclick = () => { hush(); playFile(q.file); };
+    wireAb(el);
+    return el;
+  }
+  const stopKind = (a) => !!(a.stage || a.take);
+  const bayOf = (a) => JSON.stringify([a.id, a.title, a.stage, a.kind, a.take, a.takes, a.options, a.files, gist(a)]);
+  // cards are kept while their item is the same, so a note you are writing and a held key survive the board's refreshes
+  function bay(box) {
+    const all = items(), have = new Map([...box.querySelectorAll(":scope > .nyLine")].map((e) => [e.dataset.id, e]));
+    const want = all.map((a) => {
+      const old = have.get(a.id), sig = bayOf(a);
+      if (old && (old._sig === sig || focusedIn(old)) && !old.classList.contains("sent")) return old;
+      const el = card(a); el._sig = sig; return el;
+    });
+    if (!all.length) {
+      if (!box.querySelector(".nyClear")) box.innerHTML = `<div class="empty nyClear"><i class="lamp green"></i><span>ALL CLEAR</span><small>Nothing is waiting on you.</small></div>`;
+      return;
+    }
+    const now = [...box.children];
+    if (now.length === want.length && now.every((e, i) => e === want[i])) return;
+    now.forEach((e) => { if (!want.includes(e)) e.remove(); });
+    want.forEach((e, i) => { if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null); });
+    wireAb(box);  // and light the one that is playing
+  }
+
   // ---- INVOLVE: how much stops at you ----------------------------------------------------------------------------
   const PRESET = [["hands_off", "HANDS OFF", "Every hand-in goes straight to the Producer. You hear the finished song."],
     ["co_producer", "CO-PRODUCER", "The Producer's decisions on takes, and the plans it hands out, wait for your OK."],
@@ -451,6 +572,6 @@ const TTNeeds = (() => {
     addEventListener("keydown", (e) => { if (e.key === "Escape") pop.classList.add("hidden"); });
   }
   wireInvolve();
-  return { open, update, renderInvolve, kindOf, VERB, get openId() { return N.el ? N.cur : null; } };
+  return { open, update, bay, renderInvolve, kindOf, VERB, get openId() { return N.el ? N.cur : null; } };
 })();
 window.TTNeeds = TTNeeds;

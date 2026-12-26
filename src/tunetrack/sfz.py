@@ -328,7 +328,8 @@ class Instrument:
         one_shot = loop_mode == "one_shot" or t_off is None
 
         delay = r.f("delay", 0) + r.f("ampeg_delay", 0)
-        a = max(r.f("ampeg_attack", 0.0), 0.0015)
+        # a drum hit played from its first sample starts as it was recorded; anything else gets a short fade in
+        a = max(r.f("ampeg_attack", 0.0), 0.0015 if not one_shot or offset else 1 / sr)
         h = r.f("ampeg_hold", 0)
         d = r.f("ampeg_decay", 0)
         s = r.f("ampeg_sustain", 100) / 100.0
@@ -391,7 +392,7 @@ class Instrument:
         # envelope
         t = np.arange(n, dtype=np.float32) / sr
         env = np.ones(n, dtype=np.float32)
-        env = np.minimum(env, t / a)
+        env = np.minimum(env, t / a if a > 1 / sr else 1.0)
         if d > 0:
             dec_t = np.clip(t - a - h, 0, None)
             dec = s + (1 - s) * np.exp(-dec_t * 5.0 / d)

@@ -167,8 +167,9 @@ window.TTLinks = (() => {
   }
 
   // ------------------------------------------------------------ lights
-  function flash(id, col) {
+  function flash(id, col, way = "in") {  // way: something left this seat, or landed there: its screen shows it too
     if (id === YOU) return;
+    window.ScreenFX?.io(id, way, col);
     const j = jacks.get(id); if (!j) return;
     j.style.setProperty("--c", col); j.classList.remove("hit"); j.getBoundingClientRect(); j.classList.add("hit");
     clearTimeout(j.t); j.t = setTimeout(() => j.classList.remove("hit"), 650);
@@ -197,7 +198,7 @@ window.TTLinks = (() => {
       ghost = mk("g", { class: "cab ghost" }, gCab); ghost.style.setProperty("--c", col);
       mk("path", { class: "sh", d }, ghost); path = mk("path", { class: "core", d }, ghost);
     }
-    flash(from, col);
+    flash(from, col, "out");
     if (from === YOU) bay("talk");
     const arrive = () => { flash(to, col); if (to === YOU) bay(kind === "need" ? "need" : "talk"); };
     const done = () => {
@@ -231,7 +232,7 @@ window.TTLinks = (() => {
   // to everyone: the sender's jack, then every other jack, nearest first
   function broadcast(from) {
     if (!seen()) return;
-    if (from === YOU) bay("talk"); else flash(from, KIND.talk);
+    if (from === YOU) bay("talk"); else flash(from, KIND.talk, "out");
     const y0 = from !== YOU && geo.at[from] ? geo.at[from].y : 0;
     for (const id of geo.order) if (id !== from) setTimeout(() => flash(id, KIND.talk), 120 + Math.abs(geo.at[id].y - y0) * 0.9);
   }

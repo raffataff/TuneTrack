@@ -1,6 +1,8 @@
 ---
 title: Western, country
-match: western, wild west, spaghetti western, cowboy, frontier, outlaw, saloon, gunslinger, desert town, country, bluegrass, honky tonk, americana, banjo, prairie, ranch, rodeo
+match: western, wild west, spaghetti western, western swing, cowboy, gunslinger, desert town, country, bluegrass, honky tonk, americana, banjo
+loose: frontier, outlaw, saloon, rodeo
+setting: prairie, ranch
 about: Wide open space: twangy guitar, whistling, a galloping rhythm, trumpet over a dusty horizon; or a porch band.
 ---
 

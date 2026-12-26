@@ -1,6 +1,7 @@
 ---
 title: Funk, soul, disco
-match: funk, funky, soul, neo soul, motown, r&b, rnb, rhythm and blues, disco, nu disco, boogie, groove, groovy, jazz funk, acid jazz, gospel, slap bass, 70s
+match: funk, funky, soul, neo soul, motown, r&b, rnb, rhythm and blues, disco, nu disco, boogie, jazz funk, acid jazz, gospel, slap bass
+setting: groove, groovy, 70s
 about: The groove is king: 16th-note feel, a bass that talks, choppy guitar, horn stabs and space on the one.
 ---
 

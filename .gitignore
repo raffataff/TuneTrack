@@ -50,3 +50,6 @@ engine/third_party/sfizz/
 # the crew's knowledge: notes distilled from the user's own books, and lessons learned from their sessions
 library/knowledge/
 library/lessons/
+
+# drum hits and kits worked out from drumbook.py, and kits of your own
+library/drums/

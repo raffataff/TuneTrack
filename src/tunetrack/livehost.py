@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, config, gear, live, tracking
+from . import api, config, gear, live, synths, tracking
 from . import engine as engine_mod
 from .model import Project
 
@@ -38,6 +38,7 @@ _rec: dict | None = None      # the recording in progress
 _done: dict = {"n": 0}        # the last recording that ended by itself (a punch out): {"n", "recorded" | "record_error"}
 _click = False
 _guide: float | None = None   # dB of the picture's own sound under the music (None: off); kept across takes
+_monitor: dict = {"dim": False, "mono": False, "db": 0.0}  # the control room: what the speakers get, never the mix
 _note: str | None = None      # said once the engine is up: the chosen device was not there
 _open = False                 # the engine has the audio device (LIVE is on); False with an engine = kept warm
 _settle_until = 0.0           # monotonic time a fresh engine's instruments have their sounds loaded by
@@ -105,6 +106,7 @@ def _start(path: Path) -> None:
         _player.engine.call("ticks", hz=20)
         if _click:
             _player.engine.call("click", on=True)
+        _send_monitor(_player)
     except Exception:
         if _player is not None:
             _player.close()
@@ -237,11 +239,12 @@ def state() -> dict:
     p = _player
     alive = bool(p and p.engine.alive())
     out = {"available": available(), "on": alive and _open, "warm": alive and not _open, **_status,
-           "view": str(_view) if _view and p else None, "playing": False}
+           "view": str(_view) if _view and p else None, "playing": False, "monitor": dict(_monitor)}
     if out["on"]:
         tk, dev = p.engine.tick, p.engine.ready
         out.update(playing=bool(tk.get("playing")), beat=tk.get("beat", 0.0), looping=bool(tk.get("looping")),
-                   peaks=tk.get("peaks", {}), cpu=tk.get("cpu", 0.0), dropouts=tk.get("xruns", 0), rev=p.rev,
+                   peaks=tk.get("peaks", {}), gr=reductions(), stereo=tk.get("stereo"),
+                   cpu=tk.get("cpu", 0.0), dropouts=tk.get("xruns", 0), rev=p.rev,
                    recording=_rec is not None, click=_click, guide=_guide, armed={k: dict(v) for k, v in _armed.items()},
                    ins=tk.get("ins", []), inputs=_inputs, done=dict(_done), edits=edits(),
                    punch=[_rec["punch"], _rec["until"]] if _rec else None,
@@ -293,7 +296,8 @@ def loop(on: bool) -> dict:
 
 def mix(path: Path, changes: list) -> dict:
     """A fader, pan or send being dragged: the engine plays the new value at once, without a reload. Changes:
-    [{"id": track id or "master", "db"?, "pan"?}, {"id", "to": bus id, "db"}]. Only for the project the engine
+    [{"id": track id or "master", "db"?, "pan"?}, {"id", "to": bus id, "db"}, {"id", "fx": place in the chain,
+    "params": a built-in effect's settings}]. Only for the project the engine
     plays, and never starts it; the control saves the edit when it is let go (track_update), and the reload that
     follows sets the same values."""
     p = _player
@@ -302,6 +306,10 @@ def mix(path: Path, changes: list) -> dict:
     out = []
     for c in changes or []:
         ch = {"id": str(c["id"])}
+        if c.get("fx") is not None:
+            if ch := _fx_change(p.project, ch["id"], int(c["fx"]), c.get("params") or {}):
+                out.append(ch)
+            continue
         if c.get("to"):
             ch["to"] = str(c["to"])
         for k, lo, hi in (("db", -120.0, 24.0), ("pan", -1.0, 1.0)):
@@ -310,6 +318,51 @@ def mix(path: Path, changes: list) -> dict:
         out.append(ch)
     res = p.engine.call("mix", timeout=5, set=out)
     return {"live": True, **({"problems": res["problems"]} if res.get("problems") else {})}
+
+
+def _fx_change(proj, track: str, place: int, params: dict) -> dict | None:
+    """A built-in effect's knob on the move, as the engine takes it; None for what only a saved edit can change (a
+    plugin's settings, an effect that is bypassed or not loaded yet)."""
+    try:
+        ref, dev = _ref(proj, track, place), _chain(proj, track)[1][place]
+    except (KeyError, RuntimeError):
+        return None
+    if dev.type != "builtin" or (live._fx_spec(dev, proj) or {}).get("type") != "faust":
+        return None
+    known, ranges, out = synths.FX[dev.name][1], synths.FX_RANGES.get(dev.name, {}), {}
+    for k, v in params.items():
+        if k in known and isinstance(v, (int, float)) and k not in dev.automation:
+            lo, hi = ranges[k][:2] if k in ranges else (v, v)
+            out[k] = min(hi, max(lo, float(v)))
+    if "time" in out and dev.name == "delay":
+        out["delay_sec"] = out["time"] * 60.0 / proj.tempo
+    return {"id": track, "ref": ref, "params": out} if out else None
+
+
+DIM_DB = -20.0
+
+
+def _send_monitor(p: live.Player) -> None:
+    db = float(_monitor["db"]) + (DIM_DB if _monitor["dim"] else 0.0)
+    try:
+        p.engine.call("mix", timeout=5, set=[{"id": "monitor", "db": db, "mono": bool(_monitor["mono"])}])
+    except live.EngineError:
+        pass  # it is going away: the next engine is told when it starts
+
+
+def monitor(dim: bool | None = None, mono: bool | None = None, db: float | None = None) -> dict:
+    """The control room: dim (20 dB down), mono and the listening level. They change what the speakers get, never
+    the mix, a render or the meters, and are kept by this process, not in the project."""
+    if dim is not None:
+        _monitor["dim"] = bool(dim)
+    if mono is not None:
+        _monitor["mono"] = bool(mono)
+    if db is not None:
+        _monitor["db"] = min(0.0, max(-60.0, float(db)))
+    p = _player
+    if p is not None and p.engine.alive():
+        _send_monitor(p)
+    return dict(_monitor)
 
 
 def audible(path: Path) -> dict:
@@ -412,18 +465,29 @@ def edits() -> dict:
     p = _player
     if p is None or p.project is None:
         return {}
+    return _by_place(p, {ref: gen for ref, (gen, _saved, _open) in (p.engine.tick.get("edits") or {}).items()})
+
+
+def reductions() -> dict:
+    """{"<track id or master>:<chain place>": dB of gain reduction} for each built-in compressor, gate and limiter."""
+    p = _player
+    return _by_place(p, p.engine.tick.get("gr") or {}) if p is not None and p.project is not None else {}
+
+
+def _by_place(p: live.Player, values: dict) -> dict:
+    """{engine ref: value} as {"<track id or master>:<inst or chain place>": value}."""
     out = {}
-    for ref, (gen, _saved, _open) in (p.engine.tick.get("edits") or {}).items():
+    for ref, v in values.items():
         key = (id(p.project), ref)  # asked on every frame the page gets: worked out once per project load
         if key not in _places:
-            if len(_places) > 64:
+            if len(_places) > 512:
                 _places.clear()
             try:
                 _places[key] = _place(p.project, ref)
             except Exception:  # noqa: BLE001 - a project mid-change: next tick
                 continue
         if where := _places[key]:
-            out[f"{where[0]}:{where[1]}"] = gen
+            out[f"{where[0]}:{where[1]}"] = v
     return out
 
 

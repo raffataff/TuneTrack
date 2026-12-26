@@ -635,3 +635,65 @@ def test_a_mono_sidechain_input_hears_both_sides_of_its_key(tmp_path):
     level = {k: float(np.sqrt(np.mean(v[sr // 2:] ** 2))) for k, v in out.items()}
     assert level["right"] < level["none"] * 0.9, level  # the key on the right is heard: Nova ducks
     assert live.compare(out["both"].T, out["right"].T, sr)["residual_db"] < -60, level
+
+
+def _within(seconds: float, job):
+    """job(), or a failure when it is still running after `seconds` (it would wait on its own lock for half an hour)."""
+    import threading
+    got: dict = {}
+
+    def go():
+        try:
+            got["value"] = job()
+        except BaseException as e:  # noqa: BLE001 - raised below, in the test's own thread
+            got["error"] = e
+
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    th.join(seconds)
+    assert not th.is_alive(), "the render hangs"
+    if "error" in got:
+        raise got["error"]
+    return got["value"]
+
+
+@ENGINE_RUNS
+def test_tracks_exactly_alike_share_one_render(tmp_path):
+    api.project_new("Twins", folder=str(tmp_path / "twins"), tempo=120)
+    kick = {"type": "synth", "name": "drums", "params": {"kdecay": 0.2}}
+    for name in ("One", "Two"):
+        api.track_add(name, kick)
+        api.write(name, "C2:q C2 C2 C2 | C2:q C2 C2 C2")
+    api.track_add("Pad", "synth:organ")
+    api.write("Pad", "C3:w C3:w")
+    api.track_add("Free", "synth:organ")
+    api.write("Free", "C3:w C3:w")
+    api.fx_add("Pad", {"type": "builtin", "name": "compressor", "params": DUCK}, sidechain="Two")  # keyed by the twin
+    r = engine.Renderer(api.load(), backend="engine")
+    rep = _within(90, r.run)
+    one, two, pad, free = (r.pre[t.id] for t in r.p.tracks)
+    assert not rep.get("missing") and not rep["warnings"], rep["warnings"]
+    assert np.abs(one).max() > 0.05 and np.array_equal(one, two)
+    rms = lambda x: float(np.sqrt(np.mean(x[:, : 4 * r.sr] ** 2)))  # noqa: E731
+    assert rms(pad) < 0.7 * rms(free)  # it hears its key
+    again = _within(90, engine.Renderer(api.load(), backend="engine").run)
+    assert {v["render"] for v in again["tracks"].values()} == {"cached"}
+
+
+@ENGINE_RUNS
+def test_sampled_tracks_alike_but_for_their_inserts_render_without_the_engines_sfz_player(tmp_path, monkeypatch):
+    """TuneTrack's own SFZ player: the plain track's render is also the dry stem of the one with an insert."""
+    from tunetrack import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), "sfz_player": "tunetrack"})
+    sfz = _sfz(tmp_path / "inst")
+    api.project_new("Dry", folder=str(tmp_path / "dry"), tempo=120)
+    for name, fx in (("Plain", []), ("Alike", []), ("Wet", [{"type": "builtin", "name": "gain", "params": {"gain_db": -6}}])):
+        api.track_add(name, f"sfz:{sfz}", fx=fx)
+        api.write(name, "C4:q C4 C4 C4")
+    r = engine.Renderer(api.load(), backend="engine")
+    rep = _within(90, r.run)
+    plain, alike, wet = (r.pre[t.id] for t in r.p.tracks)
+    assert not rep.get("missing") and np.abs(plain).max() > 0.01
+    assert np.array_equal(plain, alike)
+    assert np.abs(wet).max() == pytest.approx(np.abs(plain).max() * 10 ** (-6 / 20), rel=0.02)

@@ -36,8 +36,22 @@ Then, in any project: *"use TuneTrack to generate some menu music for this proje
 |---|---|---|
 | **Patches** | A VST3 plugin plus a saved sound (HALion program, BBC SO instrument, a Supermassive setting...) | `patch:<id>` |
 | **SFZ** | Sample libraries played by TuneTrack's own sampler, no GUI needed | `sfz:<path>` |
-| **Built-in synths** | 23 Faust synths: supersaw, pads, strings, brass, basses, Karplus-Strong plucks, FM keys/bells/mallets, chiptune channels, organ, GM drum machine | `synth:<name>` |
+| **Built-in synths** | 23 Faust synths: supersaw, pads, strings, brass, basses, Karplus-Strong plucks, FM keys/bells/mallets, chiptune channels, organ | `synth:<name>` |
+| **Drum kits** | 53 built-in kits in ten styles, made from 209 drum sounds; every piece can be swapped | `kit:<name>` |
 | **VST3 directly** | Instruments that make sound with default settings (e.g. MODO DRUM) | `vst3:<name>` |
+
+**Drum kits.** The built-in kits run from drum machines (808, 909, LM-1) through house, techno, bass music, hip-hop and pop to
+acoustic and cinematic kits, with 62 kicks and 48 snares among the sounds. In the editor, **EDIT KIT** on a drum track opens the
+kit sheet: pick a kit, take any piece from another kit or from the list of sounds, turn its dials (tune, decay, tone, punch,
+drive, room, level, pan), hear it in a loop, and save the result as your own kit. Agents do the same with `drum_kits()` and
+`track_update(instrument_params={"snare": "snare-rock", "hat": "kit:909", "kick.tune": -2})`. The sounds are calculated by
+`drumsynth.py` from the recipes in `drumbook.py` the first time they are needed and kept in `library/drums/`; no samples are
+shipped. Songs made with the older `synth:drums` keep it until you choose a kit.
+
+**One mixer track per piece.** A new kit track comes split: `<kit> Kick`, `Snare`, `Clap`, `Hat`, `Toms`, `Cymbals` and `Perc`, each
+with its own fader, inserts and sends, into a `<kit> Bus`. The notes stay on the kit track. **SPLIT** and **ONE TRACK** on the TRACK
+tab switch it later, or `track_update(track, split=True/False)`; `track_add(..., split=False)` starts whole. Splitting moves the
+kit's own inserts, fader and sends to the bus, so it sounds the same.
 
 **MODO DRUM multi-out.** A MODO kit track is split over the kit's outputs by default, the way you would route it in
 MODO's mixer in Cubase: TuneTrack sets each mixer channel's output in the kit and adds output tracks `<kit> Kick`, `Snare`,
@@ -58,10 +72,39 @@ sound in plugin window..."). Tag patches well (`strings`, `brass`, `pad`, `drums
 For CC-driven libraries (BBC SO, LABS, most orchestral), add `--dynamics-cc 1` so agents write mod-wheel curves.
 
 Effects work the same way: `vst3:TDR Nova`, `vst3:ValhallaSupermassive`, SSL, Waves (shell plugins are hosted through
-pedalboard) or 10 built-ins (`eq`, `compressor`, `reverb`, `delay`, `chorus`, `saturator`, `width`, `filter`, `bitcrush`,
-`gain`). Agents set VST3 parameters by name and display text: `{"Mix": "100 %", "LowCut": "200 Hz"}`. Frequencies in Hz
+pedalboard) or the built-ins (`eq`, `compressor`, `reverb`, `delay`, `chorus`, `saturator`, `width`, `filter`, `bitcrush`,
+`gain`, `input`, `gate`, `limiter`, and the [physics and maths inserts](#physics-and-maths-inserts) below). Agents set VST3 parameters by name and display text: `{"Mix": "100 %", "LowCut": "200 Hz"}`. Frequencies in Hz
 also land on plugins that show kHz without a unit (SSL's "0.80"), and a value a plugin can't show is reported in the render
 warnings instead of quietly snapping to the end of its range.
+
+#### Physics and maths inserts
+
+Seventeen built-in effects (`builtin:<name>`, `src/tunetrack/inserts.py`) for moving, bending and growing sound. The ones
+with a `beats`, `every`, `step` or `time` setting are locked to the song: they follow tempo changes, and a loop or a seek lands
+where the bar says. Every setting can be automated.
+
+| | Insert | What it does |
+|---|---|---|
+| Sweeps | `sweep` | A build that lands on the bar: filter, a flange that closes through zero and a speeding gate, then clean on the downbeat |
+| | `riser` | Makes the riser itself (noise and a climbing tone), then the boom and the fall; works on an empty bus |
+| | `penrose` | A sweep that climbs or sinks for ever (Shepard-Risset staircase); sings or phases |
+| Motion | `orbit` | The track flies round your head on a Kepler orbit with real Doppler, distance and head shadow |
+| | `strange` | The Lorenz attractor steers filter, pitch and place: never the same twice, always the same render |
+| | `euclid` | Euclidean rhythm gate (3 of 8, 5 of 16 ...) through a vactrol that rings shut |
+| | `glitch` | Stutter, reverse, tape stop and octave jumps on the grid, in a pattern that repeats |
+| | `spiral` | Echoes that each move by the same number of Hz; very short, an endless barber-pole phaser |
+| Colour | `throat` | A human vocal tract (twelve lengths of tube) sliding between two vowels |
+| | `origami` | Wavefolding with the aliasing integrated away |
+| | `shock` | Loud waves steepen into shock fronts, as in a blazing trombone |
+| | `prism` | Glass: highs arrive first, lows trail, every hit a falling chirp |
+| | `matter` | The track strikes a string, drumhead, metal bar, plate or bell, or anything between |
+| | `imprint` | Stamps one track's shape on another (`sidechain`), or moves a track's own formants |
+| Space | `tarab` | Sympathetic strings tuned to a chord, with a sitar's buzzing bridge |
+| | `fractal` | 128 self-similar echoes that never colour the mix |
+| | `amber` | A hall that can hold a chord for ever, with an octave shimmer |
+
+They use no oversampling, FFT or lookahead, so they add no latency. In the engine each costs 0.07 to 0.95 % of one core at
+48 kHz (one of each: about 7 %), next to 0.16 % for the built-in reverb.
 
 **EQ engines.** The built-in `eq` (hpf, low shelf, one mid bell, high shelf, lpf) can run on SSL Native Channel Strip 2 or
 TDR Nova with the same settings: `project_set(eq_engine="ssl")` (or `"nova"`, `"builtin"`) switches every `builtin:eq` insert
@@ -117,13 +160,28 @@ says, and you can talk to a seat or to everyone from it.
 
 - **Arrangement**: drag clips to move (Alt-drag copies), drag the right edge to resize, double-click empty space for a new clip,
   right-click for rename/duplicate/split/mute/delete. Click the ruler to move the playhead, shift-drag it (or drag its top
-  strip) to set the loop region, right-click it for markers. Ctrl+wheel zooms.
+  strip) to set the loop region, right-click it for markers. Ctrl+wheel zooms; the wheel scrolls the tracks over their
+  headers too. Buses sit under the tracks, whatever their order in the project.
+- **Whole song** (the strip under the lanes): drag the lit window to move, its edges to zoom, click to go there. FIT (F) shows
+  the whole song, and again goes back to where you were.
+- **The panel underneath**: drag the rail above it to size it (double-click: the usual height), maximise it (B) or fold it away
+  (Shift+B). It follows the track you pick: notes for an instrument, the waveform for a recording.
 - **Chord lane** (under the ruler): double-click a bar to write its chord (`Am7`, `F/A`, or roman numerals in the key; several
   in one slot share it), Tab moves to the next slot, drag a chord's right edge to resize it, `Write…` or right-click for a
   whole progression over a section or the loop.
-- **Piano roll**: click to add, drag to move, drag the edge to resize, double-click to delete, shift/ctrl-drag to box-select,
-  arrows to nudge (shift = octave), Ctrl+D duplicates, Delete removes, velocity lane below.
-- **Mixer**: faders, pan, mute/solo, insert FX (click a name to bypass), sends to buses, master chain.
+- **Piano roll**: double-click to add or delete, drag to move, drag the edge to resize, drag empty space to box-select,
+  arrows to nudge (shift = octave), Ctrl+D duplicates, Delete removes, velocity lane below. Ctrl+wheel zooms in time,
+  Ctrl+Shift+wheel in pitch, Shift+F fits the clip.
+- **Waveform** (audio clips): click to move the playhead, drag the squares along the top for the fades and the dB readout for
+  the clip's volume; Find hits puts markers on the hits, which Q and Slice use. Zooms as the piano roll does.
+- **Mixer**: faders, pan, mute/solo at a glance; a strip's summary opens it in the MIX room.
+- **MIX room**: the full console. Each strip runs top to bottom the way the sound goes: a screen with its EQ curve and gain
+  reduction, input (trim, polarity, high-pass, low-pass), inserts, sends (after or before the fader), output, fader group, pan,
+  fader and meter. Drag an insert to another slot to change the order, or onto another strip or the master to move it there
+  (Ctrl or Alt: a copy); Alt+Up/Down does it from the keyboard. Click an insert, or a strip's screen, for the CHANNEL page: the
+  chain, an EQ graph to drag, dynamics curves with a gain-reduction meter, and every setting as a knob. The centre section has
+  VU and phase meters, loudness against the target, eight scenes (A to H) that keep and bring back the whole mix, and the
+  control room (monitor level, dim, mono: what you hear, never the render). Right-click a strip to copy its settings to others.
 - **Track**: instrument picker, built-in synth/FX parameters, VST3 parameter browser, patch capture, audition.
 - **Render report**: loudness, true peak, band balance, per-track levels, warnings, output files.
 - **Space** renders the changed tracks and plays (unchanged tracks come from cache). The Loop button loops the loop region.
@@ -179,8 +237,18 @@ on. The full report is also saved to `renders/listen.json`.
   catches pitches that make no sound or are much quieter (outside the range), patches that sound transposed, slow attacks on
   short notes, and what each drum note really sounds like (kick/snare/hat/cymbal/click, with its level at equal velocity), so a
   wrong drum map or a choked crash shows up. Probe renders are cached like track renders.
-- **Reference**: `reference="song.wav"` compares loudness, loudness range, crest, band balance, brightness and width with a track
-  you want to match.
+- **Reference**: the mix next to every reference track used for the mix (below), or `reference="song.wav"` for one listen: tone
+  per octave at equal loudness, loudness range, crest, brightness and width. A bar range is held against the section of the
+  reference closest to it in level.
+
+`compare(before)` answers the other question: did this version become what was asked for? It renders both and reports what
+changed and what did not: notes (rewritten, only played differently, identical), length, loudness, brightness and tone per
+octave, each part's level against the whole band, the same per section, and every setting that differs. `before` is another
+song, a take, `"session"` or an earlier revision of the same song (`project_info()` shows the current `rev`):
+
+```bash
+uv run tunetrack call compare '{"before": "my-song", "project": "my-song-sleepy"}'
+```
 
 The drum and pitch readings are heuristics (spectral features, harmonic matching). They're tuned on the built-in synths,
 Groove Agent SE, MODO DRUM and HALion, and they only warn on clear mismatches. Your ears still decide.
@@ -233,8 +301,8 @@ stops when nothing more can happen without you.
 - **Limits you can set.** `--parallel` agents at once, `--max-runs` agent runs before the crew stops and asks.
   Launched agents get only their seat's studio tools: no shell, no file access.
 
-The board lives in `projects/<name>/studio/` (state, activity log, per-run logs) and takes in
-`projects/<name>/takes/`.
+The board lives in `<songs folder>/<name>/studio/` (state, activity log, per-run logs) and takes in
+`<songs folder>/<name>/takes/`.
 
 Where this is heading (live engine, rack UI, recording, scoring to picture) and what is built so far:
 [docs/STUDIO_PLAN.md](docs/STUDIO_PLAN.md).
@@ -280,6 +348,36 @@ bar 11
   colour tones (9ths, 11ths, 13ths, maj7), passing and neighbour notes, pedal points, slash chords like D/E and long
   octave doublings pass.
 
+## Reference tracks
+
+`reference(file="C:/Music/song.mp3", use=["mix", "form"])` copies a recording into the session and measures it once
+(a few seconds). `use` says what to borrow, and the crew is shown only that:
+
+- **mix**: every `listen()` compares with it.
+- **form**: where the sound changes, and each section's length, level, brightness and attacks a second. The Producer
+  plans from it.
+- **groove**: the tempo, with the other readings of the same pulse (half, double, 3:2), and how busy it is.
+- **key**: the likeliest keys. A key and its relative (E minor, G major) share their notes, so both are named.
+- **chords**: the progression, section by section, for the crew to move to the piece's own key. Optional install:
+
+```
+uv sync --inexact --extra chords
+```
+
+It adds onnxruntime (about 50 MB); the two small models come with TuneTrack ([whose they are](src/tunetrack/models/README.md))
+and run on this computer, with no internet. They also find the beats and bar lines, so the tempo, the beats in a bar and the
+section starts get better. Restart TuneTrack after installing: references are then measured again.
+
+Several references are fine, in any genre, each lending something else. On the Brief tab: `ADD A SONG…` or drop a file, then
+press the tiles. wav, flac, ogg, mp3 and aiff, up to 20 minutes.
+
+These are estimates, and each says how sure it is. On 29 of our own mixes, with the chord reader: chords right 92% of the time
+as major or minor and 80% with their sevenths (the 20 with a chord track); the tempo right in 26; the true key among those named in 26; about seven in ten
+section starts within a bar. A chord marked `?` is a guess. Without the chord reader the tempo was right in 24 of 28 and two in
+three section starts were found. None of those mixes has vocals, and no commercial recording has been scored. In 6/8 or freely
+played music it finds no steady bar, and gives the chords in order without their lengths. It reads no melody, bass line or
+instruments, and does not say which sections repeat.
+
 ## Music to picture
 
 A video (a cutscene, a trailer, recorded gameplay) can be the picture the music is written to. It needs `ffmpeg` on
@@ -310,7 +408,9 @@ from. `record_offset_ms` in `library/config.json` corrects an interface that rep
 
 ## For agents
 
-75 MCP tools (`tunetrack mcp`), the same operations as `tunetrack call <fn> '<json>'` (list them with `tunetrack functions`).
+83 MCP tools (`tunetrack mcp`), the same operations as `tunetrack call <fn> '<json>'` (list them with `tunetrack functions`).
+The 22 that only look (`project_info`, `score`, `listen`, `audition`...) say so with `readOnlyHint`, so a client can call them
+without asking you. A tool that changes something with one of its arguments, such as `harmony` or `markers`, isn't among them.
 The skill (`skill/SKILL.md`) is the composition playbook: understanding the project, forms per cue type, melody/harmony/bass/
 arrangement craft, genre palettes, mixing targets, the review loop and delivery per engine.
 
@@ -337,6 +437,9 @@ src/tunetrack/
   analysis.py   loudness/spectrum/loop-seam/note checks, piano-roll and spectrogram images
   harmony.py    chord track, chord inference, score() text view, harmony check (clashes, parallels, crossings)
   listening.py  listen(): per-section measurements, masking, probe renders that verify each instrument, reference compare
+  compare.py    compare(): what changed between two versions, in the notes, the settings and the sound
+  reference.py  reference tracks: measure a recording (mix, sections, tempo, key), what is borrowed from each
+  chordbeat.py  beats, bar lines and chords of a recording by two small models (optional: onnxruntime)
   api.py        every operation (shared by MCP, CLI and editor)
   roles.py      the seats: what each is for, what it may change, which tools it gets
   studio.py     the board: seats, tasks, messages, Needs You, activity log
@@ -348,9 +451,16 @@ library/        plugins.json, patches/, instruments/ (SFZ), config.json
 projects/<name>/project.json, audio/, renders/, cache/, history/  (gitignored: songs stay local)
 ```
 
+Songs are kept in `projects/` unless you name another folder: set `"projects_dir"` in `library/config.json`, for example
+`"projects_dir": "~/Documents/TuneTrack Songs"`, and start TuneTrack again. Every way of starting it (the desktop app, the
+command line, agents through MCP) then uses that folder. Changing it doesn't move the songs you already have.
+`TUNETRACK_PROJECTS` in the environment comes before it.
+
 ## Limits
 
-- Built-in synths ignore CC and pitch bend (VST3 and SFZ instruments respond to both).
+- Built-in synths ignore CC (VST3 and SFZ instruments respond to it). Pitch bend moves them two semitones each way,
+  except the old `synth:drums`, where a key is a drum. `cc()` points are held until the next one: a ramped bend is
+  written finely enough to be heard as a slide.
 - Automation (`automation(track, param, points, device=...)`: faders, pans, any setting of a built-in effect or synth, any
   VST3 parameter) moves a VST3 parameter once per audio block (512 samples offline, the interface's buffer live) and a
   built-in setting every 32 samples. Without the live engine built (the DawDreamer fallback), automated device settings

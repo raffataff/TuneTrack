@@ -23,6 +23,12 @@ Before writing a note, find out what the music is for:
   (eq_engine: see section 6). form: "loop" or a full track with an ending; length: seconds or m:ss; size: small (3-5 parts), medium (6-9), full (10-16) or symphonic (16-30+) - a starting
   cast, not a cap: add a part whenever a section needs one.
 
+- **Reference tracks**: when the user names a recording, `reference(file="<path>", use=["mix", "form", "groove", "key", "chords"])` with
+  what they want from it (ask if it is unclear; "mix" alone when they say "make it sound like this"). It returns the sections, energy,
+  tempo and likely keys to plan from, with how sure each is, and `listen()` compares every mix with the ones used for the mix.
+  "chords" gives the progression by section; it needs an optional install, and the reply says how when it is missing.
+  Several are fine, in any genre. Borrow the shape and the sound, never the tune.
+
 ## 2. Check the instrument library
 
 `status()` lists VST3 instruments, **patches** (a plugin plus a saved sound, with tags), SFZ instruments and built-in synths.
@@ -31,6 +37,10 @@ Before writing a note, find out what the music is for:
 - VST3 instruments like HALion Sonic and Groove Agent load **empty**: without a patch they render silence (render warns you).
   MODO DRUM works without a patch. A MODO kit track is split over the kit's outputs automatically (`split=False` to keep
   one stereo kit): write the notes on the kit track, mix on "<kit> Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" into "<kit> Bus".
+- Built-in drum kits: `kit:<name>`, one per style (`drum_kits()` lists them; `drum_kits(piece="kick")` lists the kicks). Any
+  piece can come from another sound or kit, with its own dials: `track_update("Drums", instrument_params={"snare": "snare-rock",
+  "hat": "kit:909", "kick.tune": -2, "all.room": 0.2})`. It comes split like a MODO kit, over "<kit>
+  Kick/Snare/Clap/Hat/Toms/Cymbals/Perc" (no OH or Room; its own strip plays nothing). `drum:<sound>` plays one sound across the keys (808 bass lines).
 - If the palette the brief needs is missing (for example orchestral strings with no string patch or SFZ), say so plainly and
   offer: (a) the user captures patches (`patch_capture` opens the plugin window; only while they're at the computer), (b) installing
   a free library (README lists some), or (c) a stylised synth version. Don't pass a synth off as an orchestra.
@@ -145,7 +155,7 @@ reharmonised cadence, drums opened up).
 | Horror / tension | 50-80 or no pulse | Chromatic clusters, tritones, pedal | [dark_pad] drones, sparse high [bell] notes, low pulses, silence as a tool |
 | Ambient / space | 60-90 | Lydian, sus chords, slow changes | [pad], [dark_pad], [bell], long reverb sends, slow volume automation |
 | Lo-fi / chill | 70-90, swing | ii7-V7-Imaj7, m9 chords | [epiano], soft drums with swing 0.3-0.5, [saturator] and [filter] on the master |
-| Action / EDM | 120-150 | Minor, four-on-the-floor | [drums] or a kit, [reese_bass]/[analog_bass], [saw_pluck] arps, [supersaw] leads, bass and pads ducked from the kick (sidechain) |
+| Action / EDM | 120-150 | Minor, four-on-the-floor | `kit:warehouse`, `kit:festival`, `kit:dnb`..., [reese_bass]/[analog_bass], [saw_pluck] arps, [supersaw] leads, bass and pads ducked from the kick (sidechain) |
 | Puzzle / casual | 100-130 | Major, playful chromatic passing tones | [mallet], [pluck], pizzicato patches, staccato bass |
 | Rock | 100-160 | Mixolydian, minor pentatonic, power chords | Sampled kit, bass locked to the kick, doubled rhythm guitars, a lead line; humanised |
 | Metal | 90-220 | Minor, Phrygian, power chords | Double kick, palm-muted chugs doubled by the bass, harmonised leads; quantised tight |
@@ -164,6 +174,10 @@ reharmonised cadence, drums opened up).
 ## 6. Mix and master
 
 - Gain staging: start tracks around -6 to -12 dB; the melody sits on top and the pads below it. Render reports per-track levels.
+- Start with `balance()`: it renders, measures how loud each part is where it plays, and sets every fader at once, by role
+  (lead in front, bass and drums just under, pads behind) or where you say: `balance({"Bass": -5, "Bell": "far"})`, in dB
+  against the lead. Volume automation keeps its shape, and the old mix is stored as a scene first. `rest="keep"` moves only the
+  parts you name, `section="B"` measures there, `apply=False` only reports. It is a rough mix: judge the result with `listen()`.
 - Add a shared reverb on a bus (`track_add("Reverb", kind="bus", fx=["builtin:reverb"])` or a VST3 such as ValhallaSupermassive with
   Mix at 100%), and send to it per track. Drier for fast or busy music, wetter for ambient.
 - High-pass everything that isn't bass or kick (`builtin:eq` hpf 100-200 Hz), cut 250-500 Hz on pads if the report says muddy.
@@ -194,13 +208,28 @@ reharmonised cadence, drums opened up).
     punch: a "Drums Crush" bus with a heavy compressor, fed by sends from Kick, Snare and Room, output into "Drums Bus".
   - Glue compressor and final EQ on "Drums Bus". Duck the bass from "Drums Kick" (a key on "Drums" goes there
     itself). Put nothing on "Drums": it carries only MODO's FX returns.
+- Movement and transitions: `builtin:` inserts locked to the bar (settings and defaults in `synths_list`). One or two per
+  song, on a part or a bus, not on everything; automate `mix` or `amount` to bring them in for a section.
+  - Build into a drop or chorus: `riser` on an empty bus and `sweep` on the drums or synth bus, both `every` = section length,
+    `beats` 8-16, `offset` when the landing isn't a multiple of `every`. EDM: `roll` 1. Rock, pop, orchestral: `roll` 0, `jet` 0.2.
+  - Endless rise (tension, horror, boss): `penrose` on a pad, `beats` 16, `dir` 1; `depth` -30 for a gentle phaser (funk, dub).
+  - Pads and drones: `strange` (`speed` 0.1-0.6), `orbit` (`beats` 16, `size` 3-8); `amber` with `hold` automated 0 to 1 on a
+    chord, and back to 0 by the end (a held hall never fades). Ambient, space: `fractal` 0.618.
+  - Rhythm from a held chord: `euclid` 3/8, 5/8, 5/16, 7/16 (Latin, techno, synthwave). Hip hop, IDM, chiptune: `glitch` on a copy or fill.
+  - Dub: `spiral` `shift` 3-20, `time` 0.75. Metal, horror, sci-fi: `spiral` `shift` 80-400, `matter` 2-4 tuned to the key, `prism` on snare or toms.
+  - Leads and basses: `throat` (talkbox funk, wub bass with `beats` 0.5-1), `origami` (growl bass), `shock` (brass, guitars, 808s).
+  - Drums through a pad, or a voice through a synth: `fx_add("Pad", "builtin:imprint", sidechain="Drums")`.
+  - Folk, Indian, medieval, anime: `tarab` with `note` on the tonic, `chord` 1 minor, 2 major, 0 when the harmony moves.
 - Loudness: the master is normalised to `target_lufs` (default -16). Background/menu cues often sit at -18 to -20; battle at -14 to -16.
 - The user's VST3 effects (SSL, TDR Nova, Waves, Valhalla) can go on tracks, buses or the master via `fx_add`; set parameters by name
   with display text (`{"Mix": "100 %", "LowCut": "200 Hz"}`). Some start neutral and do nothing until you set them (SSL X-Comp's
   threshold starts at +12 dB, Vocalstrip 2's modules start off): check `plugin_params` and set them.
+- Effect order matters: `fx_move("Bass", 2, 0)` puts the third effect first, `to_track="Drums"` (or `"master"`) moves it there,
+  `copy=True` leaves the original. Before trying a different balance, `mix_scene("save", "A")` keeps the whole mix (levels, pans,
+  effects, sends, mutes); `mix_scene("recall", "A")` brings it back. A send with `"pre": True` keeps its level when the fader moves.
 - Sidechain ducking (kick pumping the bass or pads, or the music dipping under a stinger): `fx_add("Bass", <compressor>,
   sidechain="Kick")`. The key is the Kick track's own sound before its fader, and it keys even when the Kick is muted. A muted
-  ghost-kick track with short notes (or `synth:drums` with `kdecay` 0.05-0.15) gives a clean pump without changing the drums.
+  ghost-kick track with short notes (or a kit with `"kick.decay": 0.3`) gives a clean pump without changing the drums.
   Compressors: `builtin:compressor` (e.g. threshold -30, ratio 8, attack 0.002, release 0.12, makeup 0), or VST3s with a sidechain
   input: SSL Native Bus Compressor 2 (Threshold "-20.0", Ratio "10:1", Attack "0.1", Release "0.1"), SSL Native Channel
   Strip 2, SSL G3 MultiBusComp (one band, e.g. only the lows), SSL LMC+. TuneTrack switches the plugin's external sidechain
@@ -235,9 +264,12 @@ reharmonised cadence, drums opened up).
      range), parts that sound transposed, slow attacks on short notes, bars with notes but no sound (CC at 0?), and `drum_notes`:
      what each drum note really sounds like and how loud it is at equal velocity. Trust these over patch names and descriptions.
    Fix, re-render, listen again until every warning is fixed or deliberate. The first run probe-renders each instrument (seconds
-   per plugin track, cached after). `reference="<file>"` compares the mix with a track the user wants to match.
+   per plugin track, cached after). `reference()` recordings used for the mix are compared here: tone per octave at equal loudness.
    `score()` tells you what the notes do, `listen()` what the audio does: a part can be right in the score and buried in the mix,
    or loud and clear but off the chord. Use both.
+   A relative request ("darker", "softer drums", "same tune, slower") is checked with `compare(before)`: `before` is the original
+   song, or the `rev` that `project_info()` showed before you started. "About the same" on what was meant to change means it did
+   not change enough, whatever the settings say.
 4. Tell the user what you made and how it's built (form, key, tempo, instruments, the motif), give the file path, and offer
    `play()` or the editor (`ui_open()`) so they can listen. Their ears are the final judge, so ask what to change.
 

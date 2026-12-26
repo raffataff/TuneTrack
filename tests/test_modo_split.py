@@ -113,7 +113,14 @@ def test_split_and_unsplit_later(kit):
     # another MODO kit keeps the split; another instrument takes it away
     api.track_update("Drums", instrument="patch:modo-test-kit")
     assert len(api.load().tracks) == 10
-    res = api.track_update("Drums", instrument="synth:drums")
+    # a built-in kit has the same pieces but no mics, and a clap; what both have keeps its mix
+    api.track_update("Drums Snare", volume_db=-3)
+    res = api.track_update("Drums", instrument="kit:909")
+    assert "added Drums Clap, removed Drums OH, Drums Room" in res["notes"][0]
+    assert api.load().track("Drums Snare").volume_db == -3 and len(api.load().tracks) == 9
+    api.track_update("Drums", instrument="patch:modo-test-kit")
+    assert len(api.load().tracks) == 10 and api.load().track("Drums OH").feed["group"] == "OH"
+    res = api.track_update("Drums", instrument="synth:lead")
     assert "removed the kit's output tracks" in res["notes"][0]
     assert [t.kind for t in api.load().tracks] == ["midi", "bus"]
     with pytest.raises(ValueError):

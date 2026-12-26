@@ -14,7 +14,10 @@ const S = {
   // clip: the clip in front (the piano roll's); clips: every picked clip. Setting clip picks that one alone.
   sel: { notes: new Set(), tracks: new Set(), _t: null, _c: null, clips: new Set(),
     get track() { return this._t; }, set track(id) { this._t = id || null; this.tracks = new Set(id ? [id] : []); },
-    get clip() { return this._c; }, set clip(id) { this._c = id || null; this.clips = new Set(id ? [id] : []); } },
+    get clip() { return this._c; }, set clip(id) { this._c = id || null; this.clips = new Set(id ? [id] : []); if (id) S.view = id; } },
+  // view: the clip the editor under the tracks shows while none is picked (picking a track brings up its clip). It is
+  // only looked at: Delete, M, Q and the rest act on picked clips.
+  view: null,
   zoom: 22, rollZoom: 64, rowH: 12, snap: 1, playhead: 0, loopOn: false, lastLen: 1,
   // edit tools (tools.js): tool on the arrangement, rollTool in the piano roll; area: where the pointer last worked
   tool: "object", rollTool: "select", area: "arr", hover: null,
@@ -41,7 +44,7 @@ async function api(fn, args = {}, take = S.take, rev = null) {
 // An edit that names a thing by its place in a list (the second effect, the third track) only means what the page
 // showed: it carries the revision the page read, and is refused and reloaded if the project has moved on.
 // automation sends a whole lane (clear + points), so it too must not overwrite a lane the page has not seen.
-const BY_PLACE = new Set(["fx_update", "fx_remove", "track_move", "automation"]);
+const BY_PLACE = new Set(["fx_update", "fx_move", "fx_remove", "track_move", "automation"]);
 async function act(fn, args, msg) {
   const rev = BY_PLACE.has(fn) && S.doc ? S.doc.rev ?? null : null;
   try { status(msg || "", "busy"); const r = await api(fn, args, S.take, rev); status(""); await loadState(); return r; }
@@ -118,12 +121,14 @@ async function loadState() {
   S.base = {}; S.baseLen = {};
   for (const t of S.doc.tracks) for (const c of t.clips) { S.baseLen[c.id] = c.length; if (c.notes) S.base[c.id] = c.notes.map((n) => [...n]); }
   if (st.last_render && !S.lastRender) S.lastRender = st.last_render;
+  S.lastStale = !!st.last_render_stale;  // the song has changed since the render on disk
   for (const id of [...S.sel.clips]) if (!findClip(id)[1]) S.sel.clips.delete(id);
+  if (S.view && !findClip(S.view)[1]) { S.view = null; S.sel.notes.clear(); }
   if (S.sel.clip && !findClip(S.sel.clip)[1]) { const keep = S.sel.clips; S.sel.clip = [...keep].pop() || null; if (S.sel.clip) S.sel.clips = keep; S.sel.notes.clear(); }
   const ids = new Set(S.doc.tracks.map((t) => t.id));
   for (const id of [...S.sel.tracks]) if (!ids.has(id)) S.sel.tracks.delete(id);
   if (S.sel.track && !ids.has(S.sel.track)) S.sel._t = [...S.sel.tracks].pop() || null;
-  renderAll();
+  renderAll(); loadDrumNames(); window.DrumKit?.sync();
 }
 setInterval(async () => {
   if (S.pendingSave || S.drag || S.live) return;
@@ -143,7 +148,7 @@ function leaveTake() {
 function switchedView() {
   if (liveMode() && isPlaying()) livePlay(); else stop(false);  // a live engine re-points at what the desk now shows
   S.audio.buf = null; S.audio.version = -1; S.lastRender = null;
-  S.sel.notes.clear(); clearTimeout(S.pendingSave); S.pendingSave = null;
+  S.sel.notes.clear(); clearTimeout(S.pendingSave); S.pendingSave = null; SAVES.clear();
   window.Studio?.listen();  // the event stream follows the take the desk has open
 }
 async function openTake(id, room = true) {
@@ -174,7 +179,7 @@ function renderTakeBar() {
   $("#takeLamp").className = "lamp " + (m ? "cyan" : "green");
   $("#takeRead").innerHTML = m
     ? `${esc(seatName(m.seat).toUpperCase())}${m.task ? ` · <span class="amb">${esc(m.task)}</span>` : ""} · ${m.changes} CHANGE${m.changes === 1 ? "" : "S"}`
-    : `LIVE · REV ${S.doc.rev ?? "?"}`;
+    : `THE SONG · REV ${S.doc.rev ?? "?"}`;
   $("#takeRead").title = m ? "Whose take this is, the task it is for, and how many things it changes" : "You are editing the session itself: every change is the music everyone hears";
   $("#takeTags").innerHTML = m ? `${m.state === "submitted" ? `<span class="tag cy" title="${esc(m.summary || "")}">HANDED IN</span>` : ""}${m.returns ? `<span class="tag stale ${m.reason ? "why" : ""}" id="takeWhy" title="${esc(m.reason || "")}">RETURNED ${m.returns}×${m.reason ? " · WHY" : ""}</span>` : ""}${m.session_moved ? `<span class="tag stale" title="The session has changed since this take was cut. SYNC brings those changes into the take.">SESSION MOVED ON</span>` : ""}` : "";
   if (m && m.reason && $("#takeWhy")) $("#takeWhy").onclick = () => { modal(`<h2>${esc(m.id)} was sent back</h2><div class="reader">${esc(m.reason)}</div><div class="row"><button class="ghost" id="twClose">Close</button></div>`); $("#twClose").onclick = closeModal; };
@@ -321,9 +326,10 @@ async function handOver(id, m) {
 // Show the desk on one of its panels with a track in front (a seat's bench sends you here).
 function deskShow(tab, trackId) {
   const t = trackId && S.doc && S.doc.tracks.find((x) => x.id === trackId);
-  if (t) { S.sel.track = t.id; if (tab === "roll" && t.clips.length) { S.sel.clip = t.clips[0].id; S.sel.notes.clear(); } }
+  if (t) { S.sel.track = t.id; followTrack(); }
   const b = document.querySelector(`#tabs button[data-tab="${tab}"]`); if (b) b.click();
-  renderAll(); if (tab === "roll") focusRoll();
+  window.Desk?.open();
+  renderAll(); if (t) revealLane(t.id); if (tab === "roll") focusRoll();
 }
 function renderAll() {
   const d = S.doc;
@@ -348,7 +354,10 @@ function audioTag() {
   const what = S.take ? S.take.toUpperCase() + " · " : "";  // playback is of what the desk shows
   if (liveMode()) return liveTag(el, what);
   el.title = TAG_TITLE;
-  if (!S.doc || !a.buf) { el.textContent = what + "NO RENDER"; el.className = "tag"; }
+  if (S.doc && !a.buf && S.lastRender) {  // on disk, but this window has not loaded it
+    el.textContent = `${what}RENDERED EARLIER${S.lastStale ? " · CHANGED SINCE" : ""}`; el.className = "tag" + (S.lastStale ? " stale" : "");
+    el.title = `There is a render of this ${S.take ? "take" : "song"}${S.lastStale ? ", but it has changed since" : ""}. This window has not loaded it yet: Play renders whatever changed and plays it.`;
+  } else if (!S.doc || !a.buf) { el.textContent = what + "NO RENDER"; el.className = "tag"; }
   else if (a.version === S.version) { el.textContent = `${what}RENDER = REV ${S.doc.rev ?? "?"}`; el.className = "tag ok"; }
   else { el.textContent = `${what}RENDER REV ${a.rev ?? "?"} · NOW ${S.doc.rev ?? "?"}`; el.className = "tag stale"; }
 }
@@ -382,12 +391,11 @@ $("#addMidi").onclick = () => openAddTrack("midi");
 $("#addAudio").onclick = () => openAddTrack("audio");
 $("#addBus").onclick = () => openAddTrack("bus");
 document.querySelectorAll("#tabs button[data-tab]").forEach((b) => b.onclick = (e) => {
-  S.tab = b.dataset.tab; if (e?.isTrusted) window.TTTab?.leftByHand();
-  $("#rollTools")?.classList.toggle("hidden", S.tab !== "roll");
+  S.tab = b.dataset.tab; if (e?.isTrusted) { window.TTTab?.leftByHand(); window.Desk?.open(); }  // a folded panel opens
   document.querySelectorAll("#tabs button[data-tab]").forEach((x) => x.classList.toggle("active", x === b));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + S.tab));
   if (S.tab === "mixer") window.TTMix?.show();
-  renderPanel(); drawRoll();
+  renderPanel(); drawRoll(); window.Desk?.head();
 });
 
 // ---------------------------------------------------------------- track headers
@@ -401,7 +409,7 @@ window.soloSilenced = function (tracks) {
   if (!soloed.length) return kitMuted;
   const targets = (t) => new Set([t.output_id || t.output, ...(t.sends || []).map((s) => s.id || s.to)].filter(Boolean));
   const meets = (t, set) => [...targets(t)].some((x) => set.has(x));
-  const keep = new Set(soloed.filter((t) => t.kind !== "bus").map((t) => t.id));
+  const keep = new Set(tracks.filter((t) => t.kind !== "bus" && (t.solo || t.solo_safe)).map((t) => t.id));
   const wanted = new Set(soloed.filter((t) => t.kind === "bus").map((t) => t.id));
   for (let grow = wanted.size > 0; grow;) {
     grow = false;
@@ -415,41 +423,99 @@ window.soloSilenced = function (tracks) {
 function drawHeaders() {
   const box = $("#trackHeaders"); box.innerHTML = "";
   if (!S.doc) return;
+  loadSoundNames();
   const lay = laneLayout(), L = laneH(), hushed = window.soloSilenced(S.doc.tracks);
-  S.doc.tracks.forEach((t, i) => {
+  lay.order.forEach((i, k) => {
+    const t = S.doc.tracks[i];
+    if (lay.busY != null && isBus(t) && (!k || !isBus(S.doc.tracks[lay.order[k - 1]]))) {  // the rule above the buses
+      const rule = document.createElement("div"); rule.className = "busRule"; rule.style.height = BUS_GAP + "px";
+      rule.innerHTML = `<span>BUSES</span>`; rule.title = "Buses: shared effects the tracks above send to or play through. They hold no clips.";
+      box.appendChild(rule);
+    }
+    const kit = t.feed && S.doc.tracks.find((k) => k.id === (t.feed.id || t.feed.track));
     const el = document.createElement("div");
-    el.className = (S.sel.tracks.has(t.id) ? "th sel" : "th") + (t.mute || hushed.has(t.id) ? " quiet" : "");
+    el.className = "th" + (S.sel.tracks.has(t.id) ? " sel" : "") + (t.mute || hushed.has(t.id) ? " quiet" : "") + (isThin(t) ? " thin" : "") + (isBus(t) ? " bus" : "") + (kit ? " piece" : "");
     el.dataset.id = t.id;
     if (hushed.has(t.id) && !t.mute) el.title = "Silent: another track is soloed";
     el.style.setProperty("--track-color", trackColor(t, i));
     if (lay[i].h !== L) el.style.setProperty("--track-height", lay[i].h + "px");
-    const kit = t.feed && S.doc.tracks.find((k) => k.id === (t.feed.id || t.feed.track));
-    const inst = t.kind === "midi" ? (t.instrument ? instLabel(t.instrument) : "no instrument")
-      : t.kind === "output" ? `${t.feed?.group || "output"} out of ${kit ? kit.name : "?"}` : t.kind;
-    el.innerHTML = `<div class="name" title="${esc(t.name)}">${esc(t.name)}</div>
-      <div class="btns"><button class="m ${t.mute ? "on" : ""}" title="Mute">M</button><button class="s ${t.solo ? "on" : ""}" title="Solo">S</button>${window.Tracking?.headerButtons(t) || ""}</div>
-      <div class="inst" title="${esc(inst)}">${window.Tracking?.headerInst(t) || esc(inst) + (t.role ? " · " + esc(t.role) : "")}</div>
-      <div class="vol"><input type="range" min="-60" max="12" step="0.5" value="${t.volume_db}" aria-label="${esc(t.name)} gain"><span>${(+t.volume_db).toFixed(1)}</span></div>`;
+    const piece = kit && t.name === `${kit.name} ${t.feed.group}` ? t.feed.group : "";  // under its kit, "Kick" says enough
+    const inst = t.kind === "midi" ? (t.instrument ? soundName(t.instrument) : "no instrument")
+      : t.kind === "output" ? `${t.feed?.group || "output"} out of ${kit ? kit.name : "?"}` : isBus(t) ? feedsOf(t) : t.kind;
+    const tip = [t.kind === "midi" && t.instrument ? instLabel(t.instrument) : inst, t.role && `role: ${t.role}`].filter(Boolean).join("\n");
+    const vol = `<div class="vol"><input type="range" min="-60" max="12" step="0.5" value="${t.volume_db}" aria-label="${esc(t.name)} gain"><span>${(+t.volume_db).toFixed(1)}</span></div>`;
+    el.innerHTML = `<div class="name" title="${esc(isThin(t) ? `${t.name}: ${inst}` : t.name)}"><i></i><span>${esc(piece || t.name)}</span></div>
+      ${isThin(t) ? vol : ""}<div class="btns"><button class="m ${t.mute ? "on" : ""}" title="Mute" aria-pressed="${!!t.mute}">M</button><button class="s ${t.solo ? "on" : ""}" title="Solo" aria-pressed="${!!t.solo}">S</button>${window.Tracking?.headerButtons(t) || ""}</div>
+      ${isThin(t) ? "" : `<div class="inst" title="${esc(tip)}">${window.Tracking?.headerInst(t) || esc(inst)}</div>${vol}`}
+      <div class="tm" data-m="${esc(t.id)}" aria-hidden="true"><i></i><i></i></div>`;
     el.onclick = (e) => { if (e.target.closest("input, button, select") || headerDrag.went) return; pickTrack(t.id, e); };
     el.onpointerdown = (e) => headerDragStart(e, el, t);
-    el.ondblclick = (e) => { if (e.target.classList.contains("name")) renameTrack(t); };
+    el.ondblclick = (e) => {  // on the name: rename; anywhere else on the panel: open its notes or its sound
+      if (e.target.closest("input, button, select")) return;
+      if (e.target.closest(".name")) renameTrack(t); else { window.Desk?.open(); focusRoll(); }
+    };
     el.oncontextmenu = (e) => { e.preventDefault(); trackMenu(e, t); };
     el.querySelector(".m").onclick = () => act("track_update", { track: t.id, mute: !t.mute });
     el.querySelector(".s").onclick = () => act("track_update", { track: t.id, solo: !t.solo });
-    const vol = el.querySelector("input");
-    if (t.automation?.volume_db?.length) vol.title = AUTO_TIP;
-    vol.oninput = () => { el.querySelector(".vol span").textContent = (+vol.value).toFixed(1); liveMix(t.id, { db: +vol.value }); };
-    vol.onchange = () => act("track_update", { track: t.id, volume_db: +vol.value });
-    vol.ondblclick = () => { liveMix(t.id, { db: 0 }); act("track_update", { track: t.id, volume_db: 0 }); };
+    const vr = el.querySelector(".vol input");
+    if (t.automation?.volume_db?.length) vr.title = AUTO_TIP;
+    vr.oninput = () => { el.querySelector(".vol span").textContent = (+vr.value).toFixed(1); liveMix(t.id, { db: +vr.value }); };
+    vr.onchange = () => act("track_update", { track: t.id, volume_db: +vr.value });
+    vr.ondblclick = () => { liveMix(t.id, { db: 0 }); act("track_update", { track: t.id, volume_db: 0 }); };
     window.Tracking?.bindHeader(el, t);
     window.Automation?.bindHeader(el, t);
     box.appendChild(el);
     if (lay[i].a) box.appendChild(Automation.header(t, lay[i]));  // the names of its open automation lanes
   });
   box.scrollTop = lanesWrap.scrollTop;
-  window.Tracking?.meters();
+  window.Tracking?.meters(); window.Desk?.meters();
+}
+// what plays into a bus: the tracks sending to it or routed through it
+function feedsOf(b) {
+  const here = (x) => x === b.id || x === b.name;
+  const n = S.doc.tracks.filter((x) => x.id !== b.id && (here(x.output_id || x.output) || (x.sends || []).some((s) => here(s.id || s.to)))).length;
+  return n ? `fed by ${n} track${n === 1 ? "" : "s"}` : "nothing feeds it yet";
+}
+// A sound's name as a person says it: the saved sound's own name, a sample instrument's file, a plugin without its
+// "(64 Bit)". Takes a device or its short form ("patch:bbc-celli"). instLabel is the full technical one, for tooltips.
+const SOUNDS = { names: new Map(), asked: "", busy: false };
+const DRUMS = new Map();  // kit id -> name, "drum:<sound id>" -> name, read once a song has one
+let drumsAsked = false;
+function loadDrumNames() {
+  if (drumsAsked || !S.doc.tracks.some((t) => t.instrument && ["kit", "drum"].includes(t.instrument.type))) return;
+  drumsAsked = true;
+  api("drum_catalog", {}, null).then((c) => {
+    for (const k of c.kits) DRUMS.set(k.id, k.name);
+    for (const s of c.sounds) DRUMS.set(`drum:${s.id}`, `${s.name} ${s.piece}`);
+    if (document.body.dataset.room === "desk") { drawHeaders(); renderPanel(); } window.TTMix?.refresh();
+  }).catch(() => { drumsAsked = false; });
+}
+const words = (s) => { const w = String(s || "").replace(/[_-]+/g, " ").trim(); return w.charAt(0).toUpperCase() + w.slice(1); };
+function soundName(d) {
+  if (!d) return "";
+  if (typeof d === "string") {
+    const m = /^(patch|sfz|synth|kit|drum|vst3|builtin):(.*)$/.exec(d); if (!m) return d;
+    d = { type: m[1], name: m[2], patch: m[1] === "patch" ? m[2] : null };
+  }
+  if (d.patch) return SOUNDS.names.get(d.patch) || words(d.patch);
+  if (d.type === "kit") return `${(d.params || {}).title || DRUMS.get(d.name) || words(d.name)} kit`;
+  if (d.type === "drum") return DRUMS.get(`drum:${d.name}`) || words(d.name);
+  if (d.type === "sfz") return words(d.name.split(/[\\/]/).pop().replace(/\.sfz$/i, ""));
+  if (d.type === "vst3") return d.name.replace(/\.vst3$/i, "").replace(/\s*[([](x?64|32|86)[ -]?bits?[)\]]|\s*\(x64\)/i, "").trim() || d.name;
+  return words(d.name);
+}
+// the saved sounds' names, read once and again when the song uses one that is not known yet
+function loadSoundNames() {
+  const miss = S.doc.tracks.map((t) => t.instrument && t.instrument.patch).filter((id) => id && !SOUNDS.names.has(id)).join("|");
+  if (!miss || SOUNDS.busy || SOUNDS.asked === miss) return;
+  SOUNDS.busy = true; SOUNDS.asked = miss;
+  api("library_status", {}, null).then((r) => {
+    for (const p of r.patches || []) if (p.name) SOUNDS.names.set(p.id, p.name);
+    SOUNDS.busy = false; if (document.body.dataset.room === "desk") drawHeaders(); window.TTMix?.refresh();
+  }).catch(() => { SOUNDS.busy = false; });
 }
 function instLabel(i) {
+  if (i.type === "kit" || i.type === "drum") return soundName(i);
   if (i.patch) return `${i.name} · ${i.patch}`;
   if (i.type === "sfz") return "sfz · " + i.name.split(/[\\/]/).pop();
   return `${i.type} · ${i.name}`;
@@ -459,7 +525,7 @@ function instLabel(i) {
 // takes one away, Shift picks the run from the track in front. Escape or a click on empty space lets them all go.
 // from: where the pick was made ("desk" or "mix"); the other side scrolls to show it.
 function pickTrack(id, e = {}, from = "desk") {
-  const sel = S.sel, order = S.doc ? S.doc.tracks.map((t) => t.id) : [], add = e.ctrlKey || e.metaKey;
+  const sel = S.sel, order = rowOrder().map((i) => S.doc.tracks[i].id), add = e.ctrlKey || e.metaKey;  // as they are shown
   if (e.shiftKey && sel.track && order.includes(sel.track) && order.includes(id)) {
     const a = order.indexOf(sel.track), b = order.indexOf(id), run = order.slice(Math.min(a, b), Math.max(a, b) + 1);
     sel.tracks = new Set(add ? [...sel.tracks, ...run] : run);  // the anchor stays in front
@@ -471,17 +537,30 @@ function pickTrack(id, e = {}, from = "desk") {
 }
 function clearTrackSel(from = "desk") { if (!S.sel.tracks.size && !S.sel.track) return; S.sel.track = null; trackSelChanged(from); }
 function trackSelChanged(from) {
+  followTrack();
   if (document.body.dataset.room === "desk") {
-    drawHeaders(); drawArrangement(); renderPanel();
+    drawHeaders(); drawArrangement(); drawRoll(); renderPanel();
     if (from === "mix" && S.sel.track) revealLane(S.sel.track);
   }
   window.TTMix?.marks(from !== "mix");  // a pick made on the Desk scrolls the console to it
   if (from !== "mix") window.TTTab?.picked();
 }
+// One track in front: the editor under the tracks shows its clip at the playhead (or beat), else the nearest one. A
+// clip of its own that is already picked stays.
+function followTrack(beat = S.playhead) {
+  const t = S.doc && S.sel.tracks.size === 1 ? S.doc.tracks.find((x) => x.id === S.sel.track) : null;
+  if (!t) { if (S.doc && !S.sel.track && !S.sel.clip) { S.view = null; S.sel.notes.clear(); } return; }
+  if (S.sel.clip && findClip(S.sel.clip)[0] === t) return;
+  const far = (c) => (c.muted ? 1e6 : 0) + Math.max(0, c.start - beat, beat - (c.start + c.length) + 1e-6);  // a muted pass only when there is no other
+  const near = t.clips.reduce((a, c) => (!a || far(c) < far(a) ? c : a), null), was = S.sel.clip || S.view;
+  S.sel.clip = null; S.view = near ? near.id : null;
+  if (was !== S.view) S.sel.notes.clear();
+}
 // scroll the lanes (and headers) so a track shows
 function revealLane(id) {
   const i = S.doc ? S.doc.tracks.findIndex((t) => t.id === id) : -1; if (i < 0) return;
-  const r = laneLayout()[i], top = lanesWrap.scrollTop, h = lanesWrap.clientHeight;
+  const lay = laneLayout(), r = lay[i], top = lanesWrap.scrollTop, h = lanesWrap.clientHeight;
+  sizeLanes(lay);
   if (r.y < top) lanesWrap.scrollTop = r.y;
   else if (r.y + r.h > top + h) lanesWrap.scrollTop = Math.max(0, r.y + r.h - h);
 }
@@ -520,8 +599,9 @@ function headerDragStart(e, el, t) {
   headerDrag.went = false;
   const clear = () => box.querySelectorAll(".th.dropT, .th.dropB").forEach((x) => x.classList.remove("dropT", "dropB"));
   const move = (ev) => {
-    if (!ids) { if (Math.abs(ev.clientY - y0) < 5) return; ids = dragGroup(t.id, "desk"); headerDrag.went = true; document.body.classList.add("trackDrag"); }
-    const ths = [...box.querySelectorAll(".th[data-id]")]; clear(); drop = null;
+    if (!ids) { if (Math.abs(ev.clientY - y0) < 5) return; ids = dragGroup(t.id, "desk").filter((id) => isBus(S.doc.tracks.find((x) => x.id === id)) === isBus(t)); headerDrag.went = true; document.body.classList.add("trackDrag"); }
+    // tracks move among the tracks and buses among the buses, which always sit underneath
+    const ths = [...box.querySelectorAll(".th[data-id]")].filter((x) => x.classList.contains("bus") === isBus(t)); clear(); drop = null;
     const r0 = box.getBoundingClientRect();
     if (ev.clientY < r0.top + 16) box.scrollTop = lanesWrap.scrollTop = Math.max(0, lanesWrap.scrollTop - 12);
     else if (ev.clientY > r0.bottom - 16) lanesWrap.scrollTop += 12;
@@ -546,12 +626,24 @@ function headerDragStart(e, el, t) {
 }
 $("#trackHeaders").addEventListener("click", (e) => { if (e.target.id === "trackHeaders") clearTrackSel(); });
 async function renameTrack(t) { const n = prompt("Track name", t.name); if (n && n !== t.name) act("track_update", { track: t.id, name: n }); }
+// A drum kit that can play each piece on a mixer track of its own: a built-in kit or MODO DRUM (api._kit_groups).
+const canSplit = (t) => t.kind === "midi" && !!t.instrument && (t.instrument.type === "kit" || (t.instrument.type === "vst3" && /modo drum/i.test(t.instrument.name || "")));
+const kitPieces = (t) => S.doc.tracks.filter((x) => x.kind === "output" && x.feed && (x.feed.id || x.feed.track) === t.id);
+async function splitKit(t, on) {
+  const n = kitPieces(t);
+  if (!on && n.some((x) => (x.fx || []).length || x.volume_db || x.pan) && !confirm(`Put "${t.name}" back on one track? The levels and effects on its ${n.length} pieces go with their tracks.`)) return;
+  const r = await act("track_update", { track: t.id, split: on }).catch(() => null);
+  if (r) toast(on ? `Each piece of ${t.name} has its own track now. The notes stay on ${t.name}` : `${t.name} plays on one track again`, true);
+}
 function trackMenu(e, t) {
+  const shown = rowOrder().map((i) => S.doc.tracks[i]).filter((x) => isBus(x) === isBus(t)), at = shown.indexOf(t);
   menu(e, [
     ["Rename…", () => renameTrack(t)],
     ["Duplicate", () => act("track_duplicate", { track: t.id })],
-    ["Move up", () => act("track_move", { track: t.id, index: Math.max(0, S.doc.tracks.indexOf(t) - 1) })],
-    ["Move down", () => act("track_move", { track: t.id, index: S.doc.tracks.indexOf(t) + 1 })],
+    ...(at > 0 ? [["Move up", () => moveTracks([t.id], shown[at - 1].id)]] : []),
+    ...(at < shown.length - 1 ? [["Move down", () => moveTracks([t.id], shown[at + 1].id, true)]] : []),
+    ...(t.instrument && t.instrument.type === "kit" ? [["Drum kit…", () => DrumKit.open(t.id)]] : []),
+    ...(canSplit(t) ? [kitPieces(t).length ? ["Put the kit back on one track", () => splitKit(t, false)] : ["Split the kit over tracks", () => splitKit(t, true)]] : []),
     ...(window.TTTab?.menuItem(t) || []),
     ["Delete track", () => confirm(`Delete track "${t.name}"?`) && act("track_remove", { track: t.id })],
   ]);
@@ -563,15 +655,56 @@ const laneH = () => parseInt(getComputedStyle(lanesWrap).getPropertyValue("--lan
 // Where each track's lane sits ({y, h} per track; .total is the height of them all). A lane is laneH() tall and
 // grows for a track with more than 2 recording passes (about PASS_ROW px a row), so its pass rows stay readable.
 // a: the height of the track's open automation lanes, under its lane (automation.js); the next track starts below.
-const PASS_ROW = 18;
+// The lanes are shown with the buses last, whatever their place in the project: .order is the tracks' places in the
+// project from top to bottom, .busY where the rule above the buses sits (null without one). Buses and a kit's outputs
+// hold no clips, so theirs are slim.
+const PASS_ROW = 18, THIN = 36, BUS_GAP = 22;
+const isBus = (t) => t.kind === "bus", isThin = (t) => t.kind === "bus" || t.kind === "output";
+function rowOrder() {
+  const ts = S.doc ? S.doc.tracks : [], all = ts.map((_, i) => i);
+  return [...all.filter((i) => !isBus(ts[i])), ...all.filter((i) => isBus(ts[i]))];
+}
 function laneLayout() {
-  const L = laneH(); let y = 0;
-  const out = (S.doc ? S.doc.tracks : []).map((t) => {
-    const p = passRows(t), h = p && p.length > 2 ? Math.max(L, p.length * PASS_ROW + 6) : L;
-    const r = { y, h, a: window.Automation?.height(t) || 0 };
-    y += h + r.a; return r;
-  });
+  const L = laneH(), out = []; let y = 0;
+  out.order = rowOrder(); out.busY = null;
+  for (const i of out.order) {
+    const t = S.doc.tracks[i], p = passRows(t);
+    if (isBus(t) && out.busY === null && y > 0) { out.busY = y; y += BUS_GAP; }
+    const h = isThin(t) && !t.clips.length ? THIN : p && p.length > 2 ? Math.max(L, p.length * PASS_ROW + 6) : L;
+    out[i] = { y, h, a: window.Automation?.height(t) || 0 };
+    y += h + out[i].a;
+  }
   out.total = y; return out;
+}
+// The lanes canvas is only as big as what shows: it sticks to the corner of the scrolling box, a spacer beside it is
+// as big as the whole song, and it is drawn again on every scroll. (One canvas for a whole long song is more than a
+// browser can hold zoomed in, and slow to draw.)
+const lanesSpace = $("#lanesSpace");
+function sizeLanes(lay = laneLayout()) {
+  const endB = S.doc ? songEnd() + bpb() * 8 : 0, vw = lanesWrap.clientWidth, vh = lanesWrap.clientHeight;
+  const W = Math.max(vw, Math.ceil(endB * S.zoom)), H = Math.max(vh, lay.total);
+  lanes.style.height = vh + "px";
+  lanesSpace.style.width = W + "px"; lanesSpace.style.height = H + "px"; lanesSpace.style.marginTop = -vh + "px";
+  return { vw, vh, W, H, endB };
+}
+// a pointer's place on the lanes, in pixels from the song's start and the first track's top
+function lanesAt(e) {
+  const r = lanesWrap.getBoundingClientRect();
+  return [e.clientX - r.left - lanesWrap.clientLeft + lanesWrap.scrollLeft, e.clientY - r.top - lanesWrap.clientTop + lanesWrap.scrollTop];
+}
+// how many bars apart to draw lines (or numbers) so they stay at least `room` pixels apart: 1, 2, 4, 8…
+function barStep(barPx, room) { let n = 1; while (barPx * n < room && n < 4096) n *= 2; return n; }
+// Zoom: z pixels a beat, keeping `beat` at `px` from the left edge (without them: the playhead when it shows, else the
+// middle). fitZoom is the one where the whole song shows.
+const ZOOM_MAX = 320;
+const fitZoom = () => Math.max(0.05, (lanesWrap.clientWidth - 14) / Math.max(bpb(), songEnd()));
+function setZoom(z, beat = null, px = null) {
+  if (!S.doc) return;
+  const vw = lanesWrap.clientWidth, low = Math.min(3, fitZoom() * songEnd() / (songEnd() + bpb() * 8) || 3);
+  if (px === null) { const p = S.playhead * S.zoom - lanesWrap.scrollLeft; px = p >= 0 && p <= vw ? p : vw / 2; }
+  if (beat === null) beat = (lanesWrap.scrollLeft + px) / S.zoom;
+  S.zoom = Math.min(ZOOM_MAX, Math.max(low, z));
+  sizeLanes(); lanesWrap.scrollLeft = beat * S.zoom - px; drawArrangement();
 }
 function fitCanvas(cv, w, h) {
   const r = devicePixelRatio || 1;
@@ -581,29 +714,36 @@ function fitCanvas(cv, w, h) {
 }
 function drawArrangement() {
   const g0 = ruler.getContext("2d");
-  if (!S.doc) { g0.clearRect(0, 0, ruler.width, ruler.height); fitCanvas(lanes, 10, 10); return; }
-  const lay = laneLayout(), endB = songEnd() + bpb() * 8;
-  const W = Math.max(lanesWrap.clientWidth, endB * S.zoom), H = Math.max(lanesWrap.clientHeight - 2, lay.total);
-  const g = fitCanvas(lanes, W, H);
-  const headers = $("#trackHeaders");
-  headers.style.marginBottom = (lanesWrap.offsetHeight - lanesWrap.clientHeight) + "px";
-  headers.scrollTop = lanesWrap.scrollTop;
-  g.fillStyle = CV.bg; g.fillRect(0, 0, W, H);
-  const barW = bpb() * S.zoom;
-  for (let b = 0, ph = 0; b <= endB; b += bpb() * 4, ph++) if (ph % 2) { g.fillStyle = CV.band; g.fillRect(b * S.zoom, 0, barW * 4, H); }  // every other 4-bar phrase
-  if (S.doc.loop) { g.fillStyle = CV.loop; g.fillRect(S.doc.loop.start * S.zoom, 0, (S.doc.loop.end - S.doc.loop.start) * S.zoom, H); }
-  if (S.zoom >= 12) for (let b = 0; b <= endB; b += 1) { g.fillStyle = CV.beat; g.fillRect(Math.round(b * S.zoom), 0, 1, H); }
-  for (let b = 0, bar = 0; b <= endB; b += bpb(), bar++) {
-    g.fillStyle = bar % 4 ? CV.bar : CV.phrase; g.fillRect(Math.round(b * S.zoom), 0, 1, H);
+  if (!S.doc) { g0.clearRect(0, 0, ruler.width, ruler.height); fitCanvas(lanes, 10, 10); lanesSpace.style.cssText = ""; window.Desk?.overview(); return; }
+  const lay = laneLayout(), { vw, vh } = sizeLanes(lay);
+  if (vw < 2 || vh < 2) return;  // folded away: the editor has the whole room
+  const g = fitCanvas(lanes, vw, vh), sx = Math.round(lanesWrap.scrollLeft), sy = Math.round(lanesWrap.scrollTop);
+  $("#trackHeaders").scrollTop = lanesWrap.scrollTop;
+  // from here on in the song's own coordinates: x from beat 0, y from the first lane; W and H are the edges that show
+  const W = sx + vw, H = sy + vh;
+  g.translate(-sx, -sy);
+  g.fillStyle = CV.bg; g.fillRect(sx, sy, vw, vh);
+  const barW = bpb() * S.zoom, step = barStep(barW, 7), bar0 = Math.floor(sx / barW / step) * step;
+  const phrase = 4 * step;  // every other 4-bar phrase is a shade lighter (longer stretches when zoomed far out)
+  for (let p = Math.floor(sx / barW / phrase); p * phrase * barW < W; p++) if (p % 2) { g.fillStyle = CV.band; g.fillRect(p * phrase * barW, sy, barW * phrase, vh); }
+  if (S.doc.loop) { g.fillStyle = CV.loop; g.fillRect(S.doc.loop.start * S.zoom, sy, (S.doc.loop.end - S.doc.loop.start) * S.zoom, vh); }
+  if (S.zoom >= 12) for (let b = Math.floor(sx / S.zoom); b * S.zoom < W; b++) { g.fillStyle = CV.beat; g.fillRect(Math.round(b * S.zoom), sy, 1, vh); }
+  for (let bar = bar0; bar * barW < W; bar += step) {
+    g.fillStyle = bar % phrase ? CV.bar : CV.phrase; g.fillRect(Math.round(bar * barW), sy, 1, vh);
+  }
+  if (lay.busY !== null) {  // the rule above the buses
+    g.fillStyle = "#0a0e12"; g.fillRect(sx, lay.busY, vw, BUS_GAP);
+    g.fillStyle = CV.lane; g.fillRect(sx, lay.busY + BUS_GAP - 1, vw, 1); g.fillStyle = CV.laneHi; g.fillRect(sx, lay.busY, vw, 1);
   }
   S.doc.tracks.forEach((t, i) => {
     const { y, h: L } = lay[i];
+    if (y > H || y + L + 1 < sy) return;
     const col = trackColor(t, i);
     if (S.sel.tracks.has(t.id)) {
-      g.fillStyle = col; g.globalAlpha = 0.07; g.fillRect(0, y, W, L); g.globalAlpha = 1;
+      g.fillStyle = col; g.globalAlpha = 0.09; g.fillRect(sx, y, vw, L); g.globalAlpha = 0.5; g.fillRect(sx, y, vw, 1); g.globalAlpha = 1;
     }
-    g.fillStyle = CV.lane; g.fillRect(0, y + L - 1, W, 1); g.fillStyle = CV.laneHi; g.fillRect(0, y + L, W, 1);
-    for (const c of t.clips) drawClip(g, t, c, y, L, col);
+    g.fillStyle = CV.lane; g.fillRect(sx, y + L - 1, vw, 1); g.fillStyle = CV.laneHi; g.fillRect(sx, y + L, vw, 1);
+    for (const c of t.clips) if (c.start * S.zoom < W + 4 && (c.start + c.length) * S.zoom > sx - 4) drawClip(g, t, c, y, L, col);
   });
   window.Automation?.draw(g, lay, W);
   const dr = S.drag;
@@ -633,14 +773,14 @@ function drawArrangement() {
   }
   if (S.doc.punch) {  // the punch points: red lines through the lanes, the stretch tinted while PUNCH is on
     const on = !!window.Tracking?.punchOn?.(), a = S.doc.punch.start * S.zoom, b = S.doc.punch.end * S.zoom;
-    if (on) { g.fillStyle = "rgba(255,85,69,.045)"; g.fillRect(a, 0, b - a, H); }
-    g.fillStyle = on ? "rgba(255,85,69,.7)" : "rgba(255,85,69,.3)"; g.fillRect(Math.round(a), 0, 1, H); g.fillRect(Math.round(b), 0, 1, H);
+    if (on) { g.fillStyle = "rgba(255,85,69,.045)"; g.fillRect(a, sy, b - a, vh); }
+    g.fillStyle = on ? "rgba(255,85,69,.7)" : "rgba(255,85,69,.3)"; g.fillRect(Math.round(a), sy, 1, vh); g.fillRect(Math.round(b), sy, 1, vh);
   }
-  for (const m of S.doc.markers) { g.fillStyle = "rgba(255,178,36,.38)"; g.fillRect(Math.round(m.at * S.zoom), 0, 1, H); }
+  for (const m of S.doc.markers) { g.fillStyle = "rgba(255,178,36,.38)"; g.fillRect(Math.round(m.at * S.zoom), sy, 1, vh); }
   window.Picture?.overlay(g, H);
   window.Tracking?.overlay(g, lay);
   const phx = Math.round(S.playhead * S.zoom);
-  g.fillStyle = "rgba(255,85,69,.18)"; g.fillRect(phx - 1.5, 0, 4, H); g.fillStyle = CV.play; g.fillRect(phx, 0, 1.25, H);
+  g.fillStyle = "rgba(255,85,69,.18)"; g.fillRect(phx - 1.5, sy, 4, vh); g.fillStyle = CV.play; g.fillRect(phx, sy, 1.25, vh);
   drawRuler();
 }
 // Recording passes share a stretch of time (tracking.js): a track that has them shows each pass on a row of its
@@ -686,7 +826,8 @@ function drawClip(g, t, c, y, L, col) {
   g.strokeStyle = sel ? "#eef6ff" : col; g.globalAlpha = opacity * (sel ? 1 : 0.77);
   g.lineWidth = sel ? 2 : 1; g.stroke(); g.globalAlpha = opacity;
   g.beginPath(); g.rect(x + 2, cy, Math.max(0, w - 4), ch); g.clip();
-  if (band) {
+  if (!sel && S.view === c.id && !S.sel.clip) { g.fillStyle = "#eef6ff"; g.fillRect(x + 2, cy + ch - 2, w - 4, 2); }  // the one the editor below shows
+  if (band && w > 14) {
     g.fillStyle = "rgba(6,7,9,.92)"; g.font = `600 10.5px ${UI_FONT}`;
     g.fillText((c.name || (c.kind === "audio" ? (c.file || "").split("/").pop() : ""))
       + (c.bpm ? ` · ${+c.bpm.toFixed(2)} bpm` : "") + (c.pitch ? ` · ${c.pitch > 0 ? "+" : ""}${+c.pitch.toFixed(2)} st` : "")
@@ -697,8 +838,9 @@ function drawClip(g, t, c, y, L, col) {
     let lo = 127, hi = 0; for (const n of c.notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); }
     const span = Math.max(12, hi - lo + 2);
     g.fillStyle = col;
+    const b0 = (lanesWrap.scrollLeft - x) / S.zoom - 0.01, b1 = b0 + (lanesWrap.clientWidth + 8) / S.zoom;  // what shows of it
     for (const n of c.notes) {
-      if (n[1] >= c.length) continue;
+      if (n[1] >= c.length || n[1] > b1 || n[1] + n[2] < b0) continue;
       const ny = top + (hi + 1 - n[0]) / span * h;
       g.fillRect(x + n[1] * S.zoom, ny, Math.max(1.5, Math.min(n[2], c.length - n[1]) * S.zoom - 0.5), Math.max(1.5, h / span - 0.5));
     }
@@ -743,24 +885,31 @@ function drawClip(g, t, c, y, L, col) {
   if (!band && w > 26) { g.fillStyle = muted ? col : "#ffffff"; g.font = `9px ${UI_FONT}`; g.fillText("P" + (c.lane || 0), x + 4, cy + Math.min(ch - 2, 10)); }
   g.restore();
 }
+// Bar numbers and section names. Returns the stretches the numbers take ([left, right]), so others can write beside them.
 function drawBarScale(g, W, H, zoom, sx) {
-  const barPx = bpb() * zoom, every = Math.max(1, Math.round(44 / barPx));
+  const barPx = bpb() * zoom, every = barStep(barPx, 44), step = barStep(barPx, 7), spans = [];
   g.font = `10px ${MONO}`; g.textBaseline = "alphabetic";
-  for (let bar = Math.max(0, Math.floor((sx - 60) / barPx)); bar * barPx < sx + W; bar++) {
+  for (let bar = Math.max(0, Math.floor((sx - 60) / barPx / step) * step); bar * barPx < sx + W; bar += step) {
     const x = Math.round(bar * barPx - sx);
     if (barPx >= 48) for (let k = 1; k < bpb(); k++) { g.fillStyle = CV.tickMinor; g.fillRect(x + Math.round(k * zoom), H - 4, 1, 4); }
     const major = bar % every === 0;
     g.fillStyle = major ? CV.tick : CV.tickMinor; g.fillRect(x, major ? H - 11 : H - 6, 1, major ? 11 : 6);
-    if (major) { g.fillStyle = bar % 4 ? "#9da8b3" : CV.rulerTxt; g.fillText(bar + 1, x + 4, H - 3); }
+    if (major) { g.fillStyle = bar % (4 * every) ? "#9da8b3" : CV.rulerTxt; g.fillText(bar + 1, x + 4, H - 3); spans.push([x, x + 7 + g.measureText(bar + 1).width]); }
   }
   g.font = `600 9.5px ${LEGEND}`; g.textBaseline = "middle";
-  for (const m of S.doc.markers) {
+  const ms = [...S.doc.markers].sort((a, b) => a.at - b.at);
+  ms.forEach((m, i) => {
     const x = Math.round(m.at * zoom - sx), label = String(m.name).toUpperCase(), tw = g.measureText(label).width;
-    if (x + tw + 16 < 0 || x > W) continue;
-    rrect(g, x, 5, tw + 12, 12, [0, 3, 3, 0]); g.fillStyle = "rgba(255,178,36,.17)"; g.fill();
-    g.fillStyle = CV.marker; g.fillRect(x, 5, 1.5, H - 5); g.fillText(label, x + 6, 11.5);
-  }
+    const room = i + 1 < ms.length ? (ms[i + 1].at - m.at) * zoom - 3 : 1e9, w = Math.min(tw + 12, room);  // up to the next section
+    if (x + Math.max(16, w) < 0 || x > W) return;
+    if (w > 16) {
+      rrect(g, x, 5, w, 12, [0, 3, 3, 0]); g.fillStyle = "rgba(255,178,36,.17)"; g.fill();
+      g.save(); g.beginPath(); g.rect(x, 0, w - 2, H); g.clip(); g.fillStyle = CV.marker; g.fillText(label, x + 6, 11.5); g.restore();
+    }
+    g.fillStyle = CV.marker; g.fillRect(x, 5, 1.5, H - 5);
+  });
   g.textBaseline = "alphabetic";
+  return spans;
 }
 function drawRuler() {
   const W = lanesWrap.clientWidth, H = 30, g = fitCanvas(ruler, W, H), sx = lanesWrap.scrollLeft;
@@ -770,7 +919,7 @@ function drawRuler() {
     const lx = S.doc.loop.start * S.zoom - sx, lw = (S.doc.loop.end - S.doc.loop.start) * S.zoom;
     rrect(g, lx, 0.5, lw, 4, 2); g.fillStyle = S.loopOn ? "rgba(79,220,132,.8)" : "rgba(79,220,132,.25)"; g.fill();
   }
-  drawBarScale(g, W, H, S.zoom, sx);
+  const taken = drawBarScale(g, W, H, S.zoom, sx);
   if (S.doc.punch) {  // punch in and out: red flags joined by a line, bright while PUNCH is on
     const on = !!window.Tracking?.punchOn?.(), a = S.doc.punch.start * S.zoom - sx, b = S.doc.punch.end * S.zoom - sx;
     g.fillStyle = on ? CV.play : "rgba(255,85,69,.45)"; g.fillRect(a, 6, b - a, 2);
@@ -786,13 +935,14 @@ function drawRuler() {
     for (const [b, bpm] of tempos) {
       const x = b * S.zoom - sx; if (x > W) break;
       g.fillStyle = "rgba(92,200,255,.8)"; g.fillRect(Math.round(x), H - 9, 1, 9);
-      const label = String(+bpm.toFixed(1)), w = g.measureText(label).width + 6;
-      if (x >= room && x + w > 0) { g.fillStyle = "#5cc8ff"; g.fillText(label, x + 3, H - 1); room = x + w; }
+      const label = String(+bpm.toFixed(1)), w = g.measureText(label).width + 6, bar = taken.find(([a, z]) => x < z && x + w > a);
+      const at = bar ? bar[1] - 2 : x;  // beside the bar number, not over it
+      if (at >= room && at + w > 0 && at - x < 44 && !taken.some(([a, z]) => at < z - 2 && at + w > a)) { g.fillStyle = "#5cc8ff"; g.fillText(label, at + 3, H - 3); room = at + w; }
     }
   }
   const px = Math.round(S.playhead * S.zoom - sx); g.fillStyle = CV.play;
   g.beginPath(); g.moveTo(px - 5.5, H - 10); g.lineTo(px + 6.5, H - 10); g.lineTo(px + 6.5, H - 6); g.lineTo(px + 0.5, H); g.lineTo(px - 5.5, H - 6); g.closePath(); g.fill();
-  drawChords(); window.Picture?.draw(); window.Picture?.sync();
+  drawChords(); window.Picture?.draw(); window.Picture?.sync(); window.Desk?.overview();
 }
 
 // ---------------------------------------------------------------- chord track
@@ -807,8 +957,9 @@ function drawChords() {
   const g = fitCanvas(chordCv, W, H), sx = lanesWrap.scrollLeft;
   g.fillStyle = "#0a0d0d"; g.fillRect(0, 0, W, H);
   if (!S.doc) return;
-  for (let bar = Math.floor(sx / (bpb() * S.zoom)); bar * bpb() * S.zoom < sx + W; bar++) {
-    g.fillStyle = bar % 4 ? "#121817" : "#1a2322"; g.fillRect(Math.round(bar * bpb() * S.zoom - sx), 0, 1, H);
+  const step = barStep(bpb() * S.zoom, 7);
+  for (let bar = Math.floor(sx / (bpb() * S.zoom) / step) * step; bar * bpb() * S.zoom < sx + W; bar += step) {
+    g.fillStyle = bar % (4 * step) ? "#121817" : "#1a2322"; g.fillRect(Math.round(bar * bpb() * S.zoom - sx), 0, 1, H);
   }
   const list = chordList(), d = S.drag && S.drag.kind === "chord" ? S.drag : null;
   g.font = `11.5px ${MONO}`; g.textBaseline = "middle";
@@ -819,7 +970,8 @@ function drawChords() {
     rrect(g, x + 1.5, 3, Math.max(2, w - 3), H - 6, 3); g.fillStyle = CV.vfdBg; g.fill(); g.strokeStyle = "rgba(124,240,214,.16)"; g.stroke();
     g.fillStyle = c.key ? CV.marker : CV.vfd; g.fillRect(x + 1.5, 5, 2, H - 10);  // amber edge: this chord is in another key
     g.save(); g.beginPath(); g.rect(x + 3, 0, Math.max(0, w - 5), H); g.clip();
-    g.fillStyle = CV.vfd; g.fillText(c.chord + (c.key ? "  (" + c.key + ")" : ""), x + 8, H / 2 + 1);
+    // a name cut short reads as another chord (Bm as B), so one that doesn't fit is left out
+    if (g.measureText(c.chord).width + 10 <= w) { g.fillStyle = CV.vfd; g.fillText(c.chord + (c.key ? "  (" + c.key + ")" : ""), x + 8, H / 2 + 1); }
     g.restore();
   }
   g.fillStyle = CV.play; g.fillRect(Math.round(S.playhead * S.zoom - sx), 0, 1.25, H);
@@ -927,19 +1079,20 @@ function openProgression(at) {
   $("#cpProg").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#cpSet").click(); });
   $("#cpProg").focus();
 }
-lanesWrap.addEventListener("scroll", () => { $("#trackHeaders").scrollTop = lanesWrap.scrollTop; drawRuler(); });
-window.addEventListener("resize", () => { drawArrangement(); drawRoll(); });
+lanesWrap.addEventListener("scroll", () => { if (S.doc) drawArrangement(); });
+// (desk.js draws again when a panel changes size, and has the wheel over the headers, the ruler and the overview)
+const wheelZoom = (e) => Math.exp(-Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 33 : 1))) * 0.0014);
 lanesWrap.addEventListener("wheel", (e) => {
-  if (!e.ctrlKey) return; e.preventDefault();
-  const mx = e.offsetX, beat = mx / S.zoom;
-  S.zoom = Math.min(200, Math.max(3, S.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
-  drawArrangement(); lanesWrap.scrollLeft = beat * S.zoom - (mx - lanesWrap.scrollLeft);
+  if (!e.ctrlKey || !S.doc) return; e.preventDefault();
+  const px = lanesAt(e)[0] - lanesWrap.scrollLeft;
+  setZoom(S.zoom * wheelZoom(e), (lanesWrap.scrollLeft + px) / S.zoom, px);
 }, { passive: false });
 
+// What is under the pointer. row: the track's place in the project (-1 for none); pos: its place among the lanes that
+// can hold clips, from the top (-1 above them, their number below).
 function laneHit(e) {
-  const r = lanes.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, lay = laneLayout();
-  let row = y < 0 ? -1 : lay.length + Math.floor((y - lay.total) / laneH());  // under the last lane: past the tracks
-  for (let i = 0; i < lay.length; i++) if (y >= lay[i].y && y < lay[i].y + lay[i].h + lay[i].a) { row = i; break; }
+  const [x, y] = lanesAt(e), lay = laneLayout(), able = lay.order.filter((i) => !isBus(S.doc.tracks[i]));
+  const row = lay.findIndex((r) => y >= r.y && y < r.y + r.h + r.a), pos = y < 0 ? -1 : row >= 0 && able.includes(row) ? able.indexOf(row) : able.length;
   const t = S.doc && S.doc.tracks[row], beat = x / S.zoom;
   // zone: which part of the clip is under the pointer: L/R its edges (trim), body, and on audio along its top
   // edge the fade-in (fin) and fade-out (fout) handles and the volume (gain) in the middle; along its bottom
@@ -959,7 +1112,7 @@ function laneHit(e) {
     if (zone === "body" && window.Warp?.inBand(c, y, cy, ch, x1 - x0)) { zone = "warp"; mark = Warp.near(c, x); }
     edge = zone === "R";
   }
-  return { row, t, beat, clip, edge, zone, mark, x, y };
+  return { row, pos, able, t, beat, clip, edge, zone, mark, x, y };
 }
 // The clips the arrangement's edits act on: every picked one (the one in front last)
 function pickedClips() {
@@ -1021,9 +1174,9 @@ lanes.addEventListener("mousedown", (e) => {
   else if (group && S.sel._c !== h.clip.id) { S.sel._c = h.clip.id; S.sel.notes.clear(); drawRoll(); }
   const mode = h.zone === "R" ? "resize" : h.zone === "L" ? "trim" : (e.altKey ? "copy" : "move");
   const mates = mode === "move" || mode === "copy" ? pickedClips().map(findClip).filter((x) => x[1]) : [[h.t, h.clip]];
-  S.drag = { kind: "clip", mode, clip: h.clip, t: h.t, x0: h.x, beat0: h.beat, row0: h.row, by: 0, rows: 0,
+  S.drag = { kind: "clip", mode, clip: h.clip, t: h.t, x0: h.x, beat0: h.beat, pos0: h.pos, by: 0, rows: 0,
     ghost: { start: h.clip.start, length: h.clip.length, row: h.row },
-    ghosts: mates.map(([t, c]) => ({ c, row0: S.doc.tracks.indexOf(t), row: S.doc.tracks.indexOf(t), start: c.start, length: c.length })), moved: false };
+    ghosts: mates.map(([t, c]) => { const row = S.doc.tracks.indexOf(t); return { c, pos0: h.able.indexOf(row), row, start: c.start, length: c.length }; }), moved: false };
   renderAll();
 });
 // the earliest beat a clip's left edge can be dragged back to: where its audio file starts
@@ -1035,23 +1188,24 @@ function trimFloor(c) {
 }
 function clipDrag(e) {
   const h = laneHit(e), d = S.drag, c = d.clip, dx = (h.x - d.x0) / S.zoom, end = c.start + c.length, min = S.snap || 0.25;
-  if (Math.abs(h.x - d.x0) > 3 || h.row !== d.row0) d.moved = true;
+  if (Math.abs(h.x - d.x0) > 3 || h.pos !== d.pos0) d.moved = true;
   if (d.mode === "resize") d.ghost.length = Math.max(min, snapB(end + dx) - c.start);  // the end lands on the grid
   else if (d.mode === "trim") {
     d.ghost.start = Math.min(end - Math.min(min, c.length / 2), Math.max(trimFloor(c), snapB(c.start + dx)));
     d.ghost.length = end - d.ghost.start;
   } else {
-    // every picked clip moves as far as the one under the pointer, which lands on the grid
-    const n = S.doc.tracks.length, lo = Math.min(...d.ghosts.map((g) => g.row0)), hi = Math.max(...d.ghosts.map((g) => g.row0));
+    // every picked clip moves as far as the one under the pointer, which lands on the grid; rows are counted over the
+    // tracks without the buses, as clip_edit counts them
+    const n = h.able.length, lo = Math.min(...d.ghosts.map((g) => g.pos0)), hi = Math.max(...d.ghosts.map((g) => g.pos0));
     d.by = Math.max(-Math.min(...d.ghosts.map((g) => g.c.start)), snapB(c.start + dx) - c.start);
-    d.rows = Math.max(-lo, Math.min(n - 1 - hi, h.row - d.row0));
-    for (const g of d.ghosts) { g.start = g.c.start + d.by; g.row = g.row0 + d.rows; }
-    d.ghost.start = c.start + d.by; d.ghost.row = Math.max(0, Math.min(n - 1, d.row0 + d.rows));
+    d.rows = Math.max(-lo, Math.min(n - 1 - hi, h.pos - d.pos0));
+    for (const g of d.ghosts) { g.start = g.c.start + d.by; g.row = h.able[g.pos0 + d.rows]; }
+    d.ghost.start = c.start + d.by; d.ghost.row = h.able[Math.max(0, Math.min(n - 1, d.pos0 + d.rows))];
   }
   drawArrangement();
 }
 function marqueeDrag(e) {
-  const d = S.drag, r = lanes.getBoundingClientRect(); d.x1 = e.clientX - r.left; d.y1 = e.clientY - r.top;
+  const d = S.drag; [d.x1, d.y1] = lanesAt(e);
   if (Math.abs(d.x1 - d.x0) + Math.abs(d.y1 - d.y0) > 4) d.moved = true;
   if (!d.moved) return;
   const b0 = Math.min(d.x0, d.x1) / S.zoom, b1 = Math.max(d.x0, d.x1) / S.zoom, y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1), lay = laneLayout();
@@ -1086,13 +1240,14 @@ window.addEventListener("mousemove", (e) => {
   else if (k === "paint") paintAt(laneHit(e));
   else if (k === "draw") { const d = S.drag; d.end = Math.max(d.start + (S.snap || 1), snapB(laneHit(e).beat, S.snap || 1)); drawArrangement(); }
   else if (k === "fade") {
-    const d = S.drag, c = d.clip, h = laneHit(e), s0 = beatToSec(c.start), s1 = beatToSec(c.start + c.length), at = beatToSec(Math.max(0, h.beat - d.grab));
+    const d = S.drag, c = d.clip, h = d.hit ? d.hit(e) : laneHit(e), s0 = beatToSec(c.start), s1 = beatToSec(c.start + c.length), at = beatToSec(Math.max(0, h.beat - d.grab));
     d.val = d.which === "in" ? Math.max(0, Math.min(s1 - s0 - (c.fade_out || 0), at - s0)) : Math.max(0, Math.min(s1 - s0 - (c.fade_in || 0), s1 - at));
-    d.moved = true; drawArrangement();
+    d.moved = true; drawArrangement(); window.Wave?.draw();
   } else if (k === "gain") {
     const d = S.drag; d.val = Math.round(Math.max(-60, Math.min(24, d.g0 + (d.y0 - e.clientY) * (e.shiftKey ? 0.05 : 0.25))) * 10) / 10;
-    d.moved = d.moved || Math.abs(e.clientY - d.y0) > 2; drawArrangement();
+    d.moved = d.moved || Math.abs(e.clientY - d.y0) > 2; drawArrangement(); window.Wave?.draw();
   } else if (k === "warp") Warp.move(e);
+  else if (k === "wave") Wave.drag(e);
   else if (k === "ruler") rulerDrag(e);
   else if (S.drag.kind === "comp") Tracking.compDrag(e);
   else if (S.drag.kind === "chord") chordDrag(e);
@@ -1100,6 +1255,7 @@ window.addEventListener("mousemove", (e) => {
 });
 window.addEventListener("mouseup", async (e) => {
   const d = S.drag; if (!d) return; S.drag = null;
+  if (d.kind === "wave") return;
   if (d.kind === "clip") {
     if (!d.moved) { drawArrangement(); return; }
     const dest = S.doc.tracks[d.ghost.row];
@@ -1112,10 +1268,10 @@ window.addEventListener("mouseup", async (e) => {
     else await quiet(act("clip_set", { clip: d.clip.id, start: d.ghost.start, track: dest.id !== d.t.id ? dest.id : null }));
   } else if (d.kind === "marquee") {
     if (d.moved) { renderAll(); return; }
-    if (!d.t) { S.sel.clip = null; clearTrackSel(); renderAll(); return; }  // under the tracks: let everything go
+    if (!d.t) { S.sel.clip = null; S.view = null; S.sel.notes.clear(); clearTrackSel(); renderAll(); return; }  // under the tracks: let everything go
     S.sel.clip = null;
     if (d.add) { pickTrack(d.t.id, d.mods); drawRoll(); drawArrangement(); return; }
-    S.sel.track = d.t.id; renderAll();
+    S.sel.track = d.t.id; followTrack(d.x0 / S.zoom); renderAll(); window.TTMix?.marks(true);
   } else if (d.kind === "paint") {
     const ids = [...d.ids]; drawArrangement(); if (!ids.length) return;
     await quiet(act("clip_edit", { clip: one(ids), op: d.tool === "erase" ? "delete" : d.first ? "unmute" : "mute" }));
@@ -1141,7 +1297,7 @@ lanes.addEventListener("dblclick", async (e) => {
   const h = laneHit(e);
   if (!h.t) return;
   if (h.clip && h.zone === "warp") { if (h.mark >= 0) Warp.remove(h.clip, h.mark); return; }
-  if (h.clip) { focusRoll(); return; }
+  if (h.clip) { window.Desk?.open(); focusRoll(); return; }
   if (h.t.kind !== "midi") return;
   const r = await act("clip_create", { track: h.t.id, start: floorB(h.beat, bpb()), length: bpb() });
   S.sel.clip = r.clip; focusRoll(); renderAll();
@@ -1156,7 +1312,7 @@ lanes.addEventListener("contextmenu", (e) => {
   const c = h.clip, ids = pickedClips(), many = ids.length > 1, them = many ? ` ${ids.length} clips` : "";
   const clips = ids.map((id) => findClip(id)[1]), audio = clips.some((x) => x.kind === "audio");
   menu(e, [
-    ["Open in piano roll", () => focusRoll()],
+    [c.kind === "audio" ? "Open in the waveform editor" : "Open in piano roll", () => { window.Desk?.open(); focusRoll(); }],
     ...(many ? [] : [["Rename…", () => { const n = prompt("Clip name", c.name); if (n !== null) act("clip_set", { clip: c.id, name: n }); }]]),
     [`Duplicate${them}  (Ctrl+D)`, () => quiet(act("clip_edit", { clip: one(ids), op: "duplicate", times: 1 }))],
     [`Split${them} at playhead  (Alt+X)`, () => quiet(act("clip_edit", { clip: one(ids), op: "split", at: S.playhead }))],
@@ -1261,114 +1417,160 @@ function setPlayhead(b) {
 // ---------------------------------------------------------------- piano roll
 const roll = $("#roll"), rollWrap = $("#rollWrap"), rollRuler = $("#rollRuler"), velCv = $("#vel");
 const KEYW = 64, KEY_LABEL_W = 26, VEL_H = 54, VEL_RANGE = VEL_H - 8;
-function selClip() { return S.sel.clip ? findClip(S.sel.clip) : [null, null]; }
+const rollSpace = $("#rollSpace"), BLACKS = [1, 3, 6, 8, 10];
+// The clip the editor shows and edits notes in: the picked one, else the one a picked track brought up (S.view)
+function selClip() { const id = S.sel.clip || S.view; return id && S.doc ? findClip(id) : [null, null]; }
+// bring the editor up on that clip, its notes in the middle
 function focusRoll() {
   if (S.tab !== "roll") document.querySelector('#tabs button[data-tab="roll"]').click();
-  const [, c] = selClip();
-  drawRoll();
-  if (c && c.notes && c.notes.length) {  // an audio clip has none
-    const avg = c.notes.reduce((a, n) => a + n[0], 0) / c.notes.length;
-    rollWrap.scrollTop = (127 - avg) * S.rowH - rollWrap.clientHeight / 2;
-  } else rollWrap.scrollTop = (127 - 66) * S.rowH - rollWrap.clientHeight / 2;
-  rollWrap.scrollLeft = 0;
+  shownClip = null; drawRoll();
+}
+let shownClip = null;  // the clip the roll was last centred on: another one is centred when it is first drawn
+function sizeRoll(c) {
+  const vw = rollWrap.clientWidth, vh = rollWrap.clientHeight;
+  const W = Math.max(vw, Math.ceil(KEYW + (c.length + bpb()) * S.rollZoom)), H = 128 * S.rowH;
+  roll.style.height = vh + "px";
+  rollSpace.style.width = W + "px"; rollSpace.style.height = H + "px"; rollSpace.style.marginTop = -vh + "px";
+  return [vw, vh];
+}
+function centreRoll(c) {
+  const [vw, vh] = sizeRoll(c), ph = S.playhead - c.start, x = ph * S.rollZoom;
+  let mid = 66;
+  if (c.notes.length) { let lo = 127, hi = 0; for (const n of c.notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); } mid = (lo + hi) / 2;
+    if ((hi - lo + 2) * S.rowH > vh) mid = c.notes.reduce((a, n) => a + n[0], 0) / c.notes.length; }  // too wide a range to show: where most of it is
+  rollWrap.scrollTop = (127.5 - mid) * S.rowH - vh / 2;
+  rollWrap.scrollLeft = ph > 0 && ph < c.length && x > (vw - KEYW) * 0.8 ? x - (vw - KEYW) / 3 : 0;  // the playhead shows when it is in the clip
+}
+// z pixels a beat, keeping what is at px (from the left edge) there. The lowest shows the whole clip.
+function setRollZoom(z, px = KEYW + (rollWrap.clientWidth - KEYW) / 2) {
+  const [, c] = selClip(); if (c?.kind !== "midi") return;
+  const beat = (rollWrap.scrollLeft + px - KEYW) / S.rollZoom;
+  S.rollZoom = Math.min(400, Math.max(Math.min(8, (rollWrap.clientWidth - KEYW - 10) / c.length), z));
+  sizeRoll(c); rollWrap.scrollLeft = beat * S.rollZoom - (px - KEYW); drawRoll();
+}
+function setRowH(h, py = rollWrap.clientHeight / 2) {
+  const [, c] = selClip(); if (c?.kind !== "midi") return;
+  const at = (rollWrap.scrollTop + py) / S.rowH;
+  S.rowH = Math.min(30, Math.max(5, h)); sizeRoll(c); rollWrap.scrollTop = at * S.rowH - py; drawRoll();
+}
+// the whole clip and all its notes
+function fitRoll() {
+  const [, c] = selClip(); if (c?.kind !== "midi") return;
+  S.rollZoom = Math.min(400, (rollWrap.clientWidth - KEYW - 10) / c.length);
+  if (c.notes.length) { let lo = 127, hi = 0; for (const n of c.notes) { lo = Math.min(lo, n[0]); hi = Math.max(hi, n[0]); } S.rowH = Math.min(20, Math.max(5, rollWrap.clientHeight / (hi - lo + 4))); }
+  centreRoll(c); rollWrap.scrollLeft = 0; drawRoll();
 }
 function drawRoll() {
+  window.Desk?.head();
   if (S.tab !== "roll") return;
   const [t, c] = selClip();
-  const info = $("#rollInfo");
-  const midi = c?.kind === "midi";
-  rollRuler.classList.toggle("hidden", !midi);
-  const g = fitCanvas(roll, Math.max(rollWrap.clientWidth, c ? KEYW + (c.length + bpb()) * S.rollZoom : 0), 128 * S.rowH);
-  const W = roll.clientWidth, sx = rollWrap.scrollLeft;
-  g.fillStyle = CV.bg; g.fillRect(0, 0, W, 128 * S.rowH);
-  if (!midi) {
-    info.textContent = "";
-    const cx = sx + rollWrap.clientWidth / 2, cy = rollWrap.scrollTop + rollWrap.clientHeight / 2;
-    g.textAlign = "center";
-    if (rollWrap.clientWidth > 24) {
-      g.fillStyle = "#c1c8d0"; g.font = `600 13px ${UI_FONT}`; g.fillText("Select a MIDI clip", cx, cy - 6);
-      g.fillStyle = "#9da8b3"; g.font = `12px ${UI_FONT}`;
-      g.fillText("Double-click an empty lane to create one.", cx, cy + 14, rollWrap.clientWidth - 24);
-    }
-    g.textAlign = "left";
-    drawVel(null); return;
+  if (c?.kind === "audio") { shownClip = null; window.Wave?.draw(); return; }
+  if (c?.kind !== "midi") { shownClip = null; return; }  // desk.js says what to do instead
+  if (rollWrap.clientWidth < KEYW || rollWrap.clientHeight < 2) return;
+  if (shownClip !== c.id) { shownClip = c.id; centreRoll(c); }
+  const [vw, vh] = sizeRoll(c), g = fitCanvas(roll, vw, vh);
+  // in the clip's own coordinates from here on; W and H are the edges that show, y0 and vh what shows of the height
+  const sx = Math.round(rollWrap.scrollLeft), sy = Math.round(rollWrap.scrollTop), W = sx + vw, H = sy + vh;
+  const pTop = Math.min(127, 127 - Math.floor(sy / S.rowH)), pBot = Math.max(0, 127 - Math.floor(H / S.rowH));
+  g.translate(-sx, -sy);
+  g.fillStyle = CV.bg; g.fillRect(sx, sy, vw, vh);
+  for (let p = pBot; p <= pTop; p++) {
+    const y = (127 - p) * S.rowH;
+    g.fillStyle = BLACKS.includes(p % 12) ? "#10171d" : "#172028"; g.fillRect(sx, y, vw, S.rowH);
+    g.fillStyle = p % 12 === 0 ? CV.phrase : "#0d1419"; g.fillRect(sx, y + S.rowH - 1, vw, 1);
   }
-  info.textContent = `${t.name} · ${c.name || c.id} · ${fmtPos(c.start)} · ${c.notes.length} notes`;
-  for (let p = 0; p < 128; p++) {
-    const y = (127 - p) * S.rowH, black = [1, 3, 6, 8, 10].includes(p % 12);
-    g.fillStyle = black ? "#11191f" : "#172129"; g.fillRect(KEYW, y, W, S.rowH);
-    g.fillStyle = p % 12 === 0 ? CV.phrase : "#0d1419"; g.fillRect(KEYW, y + S.rowH - 1, W, 1);
+  const len = c.length, X = (b) => KEYW + b * S.rollZoom, b0 = Math.max(0, (sx) / S.rollZoom), b1 = (W - KEYW) / S.rollZoom;
+  let step = S.snap > 0 && S.snap * S.rollZoom >= 6 ? S.snap : 0.25;
+  while (step * S.rollZoom < 5 && step < 1) step *= 2;
+  if (step * S.rollZoom >= 4) for (let k = Math.floor(b0 / step); k * step <= Math.min(b1, len + bpb()); k++) {
+    const b = k * step, isBeat = Math.abs(b - Math.round(b)) < 1e-6;
+    g.fillStyle = isBeat ? CV.bar : CV.beat; g.fillRect(Math.round(X(b)), sy, 1, vh);
   }
-  const len = c.length, X = (b) => KEYW + b * S.rollZoom;
-  const step = S.snap > 0 && S.snap * S.rollZoom >= 6 ? S.snap : 0.25;
-  for (let b = 0; b <= len + bpb(); b += step) {
-    const isBeat = Math.abs(b - Math.round(b)) < 1e-6;
-    g.fillStyle = isBeat ? CV.bar : CV.beat; g.fillRect(Math.round(X(b)), 0, 1, 128 * S.rowH);
+  const bars = barStep(bpb() * S.rollZoom, 7) * bpb();
+  for (let beat = Math.ceil((c.start + b0) / bars) * bars; beat <= c.start + Math.min(b1, len + bpb()); beat += bars) {
+    g.fillStyle = CV.phrase; g.fillRect(Math.round(X(beat - c.start)), sy, 1, vh);
   }
-  for (let beat = Math.ceil(c.start / bpb()) * bpb(); beat <= c.start + len + bpb(); beat += bpb()) {
-    g.fillStyle = CV.phrase; g.fillRect(Math.round(X(beat - c.start)), 0, 1, 128 * S.rowH);
-  }
-  g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(X(len), 0, W, 128 * S.rowH);
-  const col = trackColor(t, S.doc.tracks.indexOf(t));
+  if (X(len) < W) { g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(X(len), sy, W - X(len), vh); }
+  const col = trackColor(t, S.doc.tracks.indexOf(t)), named = S.rowH >= 12;
+  if (named) g.font = `600 ${Math.min(11, S.rowH - 3.5)}px ${MONO}`;
   c.notes.forEach((n, i) => {
-    const y = (127 - n[0]) * S.rowH, sel = S.sel.notes.has(i), nw = Math.max(3, n[2] * S.rollZoom - 1);
-    rrect(g, X(n[1]) + 0.5, y + 1, nw, S.rowH - 2, Math.min(2.5, (S.rowH - 2) / 2));
-    g.fillStyle = sel ? "#ffffff" : col; g.globalAlpha = sel ? 1 : 0.72 + 0.28 * n[3] / 127; g.fill(); g.globalAlpha = 1;
+    if (n[0] < pBot || n[0] > pTop || n[1] > b1 || n[1] + n[2] < b0 - KEYW / S.rollZoom) return;
+    const y = (127 - n[0]) * S.rowH, sel = S.sel.notes.has(i), nw = Math.max(3, n[2] * S.rollZoom - 1), x = X(n[1]);
+    rrect(g, x + 0.5, y + 1, nw, S.rowH - 2, Math.min(2.5, (S.rowH - 2) / 2));
+    g.fillStyle = sel ? "#ffffff" : col; g.globalAlpha = sel ? 1 : 0.6 + 0.4 * n[3] / 127; g.fill(); g.globalAlpha = 1;
     g.strokeStyle = sel ? CV.marker : "rgba(0,0,0,.55)"; g.lineWidth = sel ? 1.5 : 1; g.stroke(); g.lineWidth = 1;
-    if (!sel && S.rowH >= 9) { g.fillStyle = "rgba(255,255,255,.22)"; g.fillRect(X(n[1]) + 2, y + 2, Math.max(0, nw - 3), 1); }
+    if (!sel && S.rowH >= 9) { g.fillStyle = "rgba(255,255,255,.22)"; g.fillRect(x + 2, y + 2, Math.max(0, nw - 3), 1); }
+    if (named && nw > 28) { g.fillStyle = "rgba(4,7,10,.78)"; g.fillText(noteName(n[0]), Math.max(x, sx + KEYW) + 4, y + S.rowH / 2 + 3.5, nw - 6); }
   });
   if (S.drag && S.drag.kind === "box") {
     const d = S.drag; g.strokeStyle = CV.marker; g.fillStyle = "rgba(255,178,36,.06)"; g.setLineDash([3, 3]);
     g.fillRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
     g.strokeRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0)); g.setLineDash([]);
   }
-  const ph = S.playhead - c.start; if (ph >= 0 && ph <= len) { g.fillStyle = CV.play; g.fillRect(Math.round(X(ph)), 0, 1.25, 128 * S.rowH); }
+  const ph = S.playhead - c.start; if (ph >= 0 && ph <= len) { g.fillStyle = CV.play; g.fillRect(Math.round(X(ph)), sy, 1.25, vh); }
   // Keep the keyboard and octave labels visible when the clip scrolls horizontally.
-  g.fillStyle = "#101820"; g.fillRect(sx, 0, KEYW, 128 * S.rowH);
-  for (let p = 0; p < 128; p++) {
-    const y = (127 - p) * S.rowH, black = [1, 3, 6, 8, 10].includes(p % 12);
+  const under = !S.drag && rollKey != null ? rollKey : -1;  // the pitch the pointer is on, lit on the keyboard
+  g.fillStyle = "#0b1117"; g.fillRect(sx, sy, KEYW, vh);
+  for (let p = pBot; p <= pTop; p++) {
+    const y = (127 - p) * S.rowH, black = BLACKS.includes(p % 12);
     const keyX = sx + KEY_LABEL_W, keyWidth = KEYW - KEY_LABEL_W - 1;
-    g.fillStyle = "#d4d9dd"; g.fillRect(keyX, y, keyWidth, S.rowH - (black ? 0 : 0.5));
+    g.fillStyle = p === under && !black ? col : "#d4d9dd"; g.fillRect(keyX, y, keyWidth, S.rowH - (black ? 0 : 0.5));
     if (black) {
-      g.fillStyle = "#20262c"; g.fillRect(keyX, y, keyWidth - 11, S.rowH - 0.5);
+      g.fillStyle = p === under ? col : "#20262c"; g.fillRect(keyX, y, keyWidth - 11, S.rowH - 0.5);
       g.fillStyle = "#3b454e"; g.fillRect(keyX, y, keyWidth - 11, 1);
     }
-    if (p % 12 === 0) { g.fillStyle = CV.rulerTxt; g.font = `9px ${MONO}`; g.fillText(noteName(p), sx + 6, y + S.rowH - 2.5); }
+    if (p % 12 === 0 || p === under) { g.fillStyle = p === under ? "#ffffff" : CV.rulerTxt; g.font = `9px ${MONO}`; g.fillText(noteName(p), sx + 4, y + S.rowH / 2 + 3, KEY_LABEL_W - 6); }
   }
-  g.fillStyle = CV.phrase; g.fillRect(sx + KEYW - 1, 0, 1, 128 * S.rowH);
-  drawRollRuler(c);
+  g.fillStyle = CV.phrase; g.fillRect(sx + KEYW - 1, sy, 1, vh);
+  drawRollRuler(c, S.rollZoom, rollWrap.scrollLeft, rollWrap.clientWidth);
   drawVel(c, col);
 }
-function drawRollRuler(c) {
-  const W = rollWrap.clientWidth, H = 29, g = fitCanvas(rollRuler, W, H);
+let rollKey = null;
+// the bar scale over the roll (and over the waveform, desk.js): zoom in pixels a beat, sx how far it is scrolled
+function drawRollRuler(c, zoom, sx, W) {
+  const H = 29, g = fitCanvas(rollRuler, W, H);
   g.fillStyle = CV.ruler; g.fillRect(0, 0, W, H);
   g.fillStyle = CV.phrase; g.fillRect(0, H - 1, W, 1);
   if (W <= KEYW) return;
   g.save(); g.beginPath(); g.rect(KEYW, 0, W - KEYW, H); g.clip(); g.translate(KEYW, 0);
-  drawBarScale(g, W - KEYW, H, S.rollZoom, c.start * S.rollZoom + rollWrap.scrollLeft);
+  drawBarScale(g, W - KEYW, H, zoom, c.start * zoom + sx);
+  const px = Math.round((S.playhead - c.start) * zoom - sx);
+  if (S.playhead >= c.start && S.playhead <= c.start + c.length) { g.fillStyle = CV.play; g.beginPath(); g.moveTo(px - 5.5, H - 10); g.lineTo(px + 6.5, H - 10); g.lineTo(px + 6.5, H - 6); g.lineTo(px + 0.5, H); g.lineTo(px - 5.5, H - 6); g.closePath(); g.fill(); }
   g.restore();
 }
+// a press or drag on it moves the playhead, as on the ruler over the tracks
+rollRuler.addEventListener("pointerdown", (e) => {
+  const [, c] = selClip(); if (!c || e.button) return;
+  const to = (ev) => {
+    const wave = c.kind === "audio", z = wave ? Wave.zoom() : S.rollZoom, sx = wave ? Wave.left() : rollWrap.scrollLeft;
+    const b = c.start + (ev.clientX - rollRuler.getBoundingClientRect().left - KEYW + sx) / z;
+    setPlayhead(Math.max(c.start, Math.min(c.start + c.length, ev.altKey ? b : snapB(b))));
+  };
+  e.preventDefault(); rollRuler.setPointerCapture(e.pointerId); to(e);
+  rollRuler.onpointermove = to; rollRuler.onpointerup = rollRuler.onpointercancel = () => { rollRuler.onpointermove = rollRuler.onpointerup = rollRuler.onpointercancel = null; };
+});
 function drawVel(c, col) {
   const W = rollWrap.clientWidth, g = fitCanvas(velCv, W, VEL_H), sx = rollWrap.scrollLeft;
   g.fillStyle = CV.bg; g.fillRect(0, 0, W, VEL_H);
   g.fillStyle = CV.ruler; g.fillRect(0, 0, KEYW, VEL_H);
   g.fillStyle = CV.phrase; g.fillRect(0, 0, W, 1); g.fillRect(KEYW - 1, 0, 1, VEL_H);
   g.fillStyle = CV.bar; g.fillRect(KEYW, Math.round(VEL_H / 2), W, 1);
-  g.fillStyle = CV.rulerTxt; g.font = `9px ${LEGEND}`; g.fillText("VELOCITY", 6, 14);
+  g.fillStyle = CV.rulerTxt; g.font = `9px ${LEGEND}`; g.fillText("VELOCITY", 6, 14, KEYW - 12);
   if (!c) return;
   c.notes.forEach((n, i) => {
     const x = Math.round(KEYW + n[1] * S.rollZoom - sx); if (x < KEYW || x >= W) return;
-    const h = Math.max(1, VEL_RANGE * n[3] / 127);
-    g.fillStyle = S.sel.notes.has(i) ? "#ffffff" : col; g.fillRect(x, VEL_H - h, 2, h);
+    const h = Math.max(1, VEL_RANGE * n[3] / 127), sel = S.sel.notes.has(i);
+    g.fillStyle = sel ? "#ffffff" : col; g.fillRect(x, VEL_H - h, 2, h); g.fillRect(x - 1, VEL_H - h, 4, 2);
   });
 }
 rollWrap.addEventListener("scroll", () => drawRoll());
-rollWrap.addEventListener("wheel", (e) => {
+rollWrap.addEventListener("wheel", (e) => {  // Ctrl: closer or further in time; Ctrl+Shift: taller or lower rows
   if (!e.ctrlKey) return; e.preventDefault();
-  S.rollZoom = Math.min(400, Math.max(8, S.rollZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); drawRoll();
+  const r = rollWrap.getBoundingClientRect(), k = Math.exp(-(e.deltaY || e.deltaX) * 0.0014);
+  if (e.shiftKey) setRowH(S.rowH * k, e.clientY - r.top); else setRollZoom(S.rollZoom * wheelZoom(e), Math.max(KEYW, e.clientX - r.left));
 }, { passive: false });
 function rollHit(e) {
-  const r = roll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const r = rollWrap.getBoundingClientRect(), x = e.clientX - r.left + rollWrap.scrollLeft, y = e.clientY - r.top + rollWrap.scrollTop;
   const beat = (x - KEYW) / S.rollZoom, pitch = 127 - Math.floor(y / S.rowH);
   const [, c] = selClip(); let idx = -1, edge = false;
   if (c) for (let i = c.notes.length - 1; i >= 0; i--) {
@@ -1455,7 +1657,13 @@ roll.addEventListener("dblclick", (e) => {
   if (h.idx < 0) { addNote(h.c, h); scheduleSave(); drawRoll(); return; }  // double-click empty space: a note
   h.c.notes.splice(h.idx, 1); S.sel.notes.clear(); scheduleSave(); drawRoll();
 });
-roll.addEventListener("mousemove", (e) => { if (!S.drag) roll.style.cursor = window.Tools?.rollCursor(rollHit(e)) || ""; });
+roll.addEventListener("mousemove", (e) => {
+  if (S.drag) return;
+  const h = rollHit(e), key = h.c && h.pitch >= 0 && h.pitch < 128 ? h.pitch : null;
+  roll.style.cursor = window.Tools?.rollCursor(h) || "";
+  if (key !== rollKey) { rollKey = key; drawRoll(); }
+});
+roll.addEventListener("mouseleave", () => { if (rollKey !== null) { rollKey = null; if (!S.drag) drawRoll(); } });
 velCv.addEventListener("mousedown", (e) => { const [, c] = selClip(); if (!c) return; S.drag = { kind: "vel" }; velDrag(e); });
 function velDrag(e) {
   const [, c] = selClip(), r = velCv.getBoundingClientRect(), x = e.clientX - r.left + rollWrap.scrollLeft, y = e.clientY - r.top;
@@ -1464,17 +1672,23 @@ function velDrag(e) {
   for (const i of targets) c.notes[i][3] = v;
   drawRoll();
 }
+// The clips whose notes changed and are not saved yet, each with the notes and length it was loaded with. They are
+// saved a moment after the last change, also when another clip has been picked by then.
+const SAVES = new Map();
 function scheduleSave() {
   clearTimeout(S.pendingSave);
+  const [, edited] = selClip();
+  if (edited && SAVES.get(edited.id)?.c !== edited) SAVES.set(edited.id, { c: edited, base: S.base[edited.id] || [], len: S.baseLen?.[edited.id] });
   S.pendingSave = setTimeout(async () => {
-    const [, c] = selClip(); S.pendingSave = null; if (!c) return;
+    S.pendingSave = null; const list = [...SAVES.values()]; SAVES.clear();
+    if (!list.length) return;
     // the server keeps notes in time order: the picked ones are found again by what they are, not where they were
-    const keep = [...S.sel.notes].map((i) => c.notes[i]).filter(Boolean).map((n) => n.slice()), picked = S.sel.notes;
+    const [, c] = selClip(), keep = c?.notes ? [...S.sel.notes].map((i) => c.notes[i]).filter(Boolean).map((n) => n.slice()) : [], picked = S.sel.notes;
     try {
-      await api("clip_set", { clip: c.id, notes: c.notes, expect_notes: S.base[c.id] || [], ...(c.length !== S.baseLen?.[c.id] ? { length: c.length } : {}) });
+      for (const s of list) await api("clip_set", { clip: s.c.id, notes: s.c.notes, expect_notes: s.base, ...(s.c.length !== s.len ? { length: s.c.length } : {}) });
       await loadState();
       const [, now] = selClip();
-      if (now && keep.length && S.sel.notes === picked) {
+      if (now && c && now.id === c.id && keep.length && S.sel.notes === picked) {
         S.sel.notes = new Set(keep.map((k) => now.notes.findIndex((n) => n[0] === k[0] && Math.abs(n[1] - k[1]) < 1e-3 && Math.abs(n[2] - k[2]) < 1e-3)).filter((i) => i >= 0));
         drawRoll();
       }
@@ -1485,15 +1699,20 @@ function scheduleSave() {
 
 // ---------------------------------------------------------------- keyboard
 document.addEventListener("keydown", (e) => {
-  if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+  const at = document.activeElement, slider = at.tagName === "INPUT" && at.type === "range", field = ["INPUT", "TEXTAREA", "SELECT"].includes(at.tagName);
+  // undo and redo in every room that edits the song. A slider has no undo of its own; it lets go so the room can redraw.
+  const step = e.ctrlKey && { z: "undo", y: "redo" }[e.key.toLowerCase()];
+  if (step && (!field || slider) && ["desk", "mix", "cables"].includes(document.body.dataset.room)) {
+    e.preventDefault(); if (slider) at.blur();
+    quiet(act(step)); return;
+  }
+  if (field) return;
   const [, c] = selClip();
   if (e.code === "Space") { e.preventDefault(); isPlaying() ? stop(false) : play(); return; }
   // Escape lets the picked tracks go, when it is not closing something else
   if (e.key === "Escape" && !e.defaultPrevented && ["desk", "mix"].includes(document.body.dataset.room) && $("#modal").classList.contains("hidden")
     && $("#menu").classList.contains("hidden")) { clearTrackSel(document.body.dataset.room); return; }
   if (document.body.dataset.room !== "desk") return;  // editing keys belong to the desk
-  if (e.ctrlKey && e.key.toLowerCase() === "z") { e.preventDefault(); act("undo"); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === "y") { e.preventDefault(); act("redo"); return; }
   if (S.tab === "roll" && c && c.kind === "midi") {
     if (e.ctrlKey && e.key.toLowerCase() === "a") { e.preventDefault(); c.notes.forEach((n, i) => S.sel.notes.add(i)); drawRoll(); return; }
     if (S.sel.notes.size && (e.key === "Delete" || e.key === "Backspace")) {
@@ -1516,6 +1735,41 @@ document.addEventListener("keydown", (e) => {
   if (ids.length && !S.sel.notes.size && e.key === "Delete") quiet(act("clip_edit", { clip: one(ids), op: "delete" }));
   if (ids.length && e.ctrlKey && e.key.toLowerCase() === "d" && !S.sel.notes.size) { e.preventDefault(); quiet(act("clip_edit", { clip: one(ids), op: "duplicate" })); }
 });
+
+// ---------------------------------------------------------------- the control room
+// What you listen through: dim, mono and the monitor level (the MIX room's keys). It changes what you hear, on LIVE
+// (the engine) and when a render plays here, never the mix or a file. The desk's own meters read before it.
+const MON = {
+  dim: false, mono: false, db: 0, at: 0, gain: null, taps: null,
+  into(ctx) {  // where a render plays into: the meters' taps, then level and mono, then the speakers
+    if (!MON.gain) {
+      const inp = ctx.createGain(), split = ctx.createChannelSplitter(2);
+      MON.gain = ctx.createGain(); MON.gain.channelCountMode = "explicit"; MON.gain.channelInterpretation = "speakers";
+      MON.taps = [0, 1].map((c) => { const a = ctx.createAnalyser(); a.fftSize = 2048; split.connect(a, c); return a; });
+      inp.channelCount = 2; inp.channelCountMode = "explicit"; inp.connect(split); inp.connect(MON.gain); MON.gain.connect(ctx.destination); MON.inp = inp;
+    }
+    MON.apply(); return MON.inp;
+  },
+  apply() {
+    if (!MON.gain) return;
+    MON.gain.channelCount = MON.mono ? 1 : 2;  // one channel: left and right at half each, on both speakers
+    MON.gain.gain.setTargetAtTime(Math.pow(10, (MON.db + (MON.dim ? -20 : 0)) / 20), MON.gain.context.currentTime, 0.015);
+  },
+  set(what) {
+    Object.assign(MON, what); MON.at = performance.now(); MON.apply();
+    clearTimeout(MON.tm); MON.tm = setTimeout(() => api("live_monitor", { dim: MON.dim, mono: MON.mono, db: MON.db }, null).catch(() => {}), 40);
+  },
+  read(st) { if (st && st.monitor && performance.now() - MON.at > 1500) { const m = st.monitor; if (m.dim !== MON.dim || m.mono !== MON.mono || m.db !== MON.db) { Object.assign(MON, m); MON.apply(); } } },
+  // what plays here right now, as the engine reports it: {pk: [l, r], stereo: [rms l, rms r, correlation]}
+  levels() {
+    if (!S.audio.playing || !MON.taps) return null;
+    const x = MON.taps.map((a) => { const b = new Float32Array(a.fftSize); a.getFloatTimeDomainData(b); return b; });
+    let ll = 0, rr = 0, lr = 0; const pk = [0, 0];
+    for (let i = 0; i < x[0].length; i++) { const l = x[0][i], r = x[1][i]; ll += l * l; rr += r * r; lr += l * r; pk[0] = Math.max(pk[0], Math.abs(l)); pk[1] = Math.max(pk[1], Math.abs(r)); }
+    const n = x[0].length;
+    return { pk, stereo: [Math.sqrt(ll / n), Math.sqrt(rr / n), ll * rr > 1e-12 ? lr / Math.sqrt(ll * rr) : 0] };
+  },
+};
 
 // ---------------------------------------------------------------- transport (Web Audio)
 async function play() {
@@ -1540,7 +1794,7 @@ async function play() {
 function startPlayback() {
   const a = S.audio, ctx = a.ctx; if (!a.buf) return;
   if (ctx.state === "suspended") ctx.resume();
-  const src = ctx.createBufferSource(); src.buffer = a.buf; src.connect(ctx.destination);
+  const src = ctx.createBufferSource(); src.buffer = a.buf; src.connect(MON.into(ctx));
   let off = beatToSec(S.playhead);
   if (S.loopOn && S.doc.loop) {
     src.loop = true; src.loopStart = beatToSec(S.doc.loop.start); src.loopEnd = beatToSec(S.doc.loop.end);
@@ -1575,7 +1829,21 @@ function showPlayhead(b) {
   S.playhead = b; $("#pos").textContent = fmtPos(b);
   const x = b * S.zoom;
   if (x > lanesWrap.scrollLeft + lanesWrap.clientWidth - 40) lanesWrap.scrollLeft = x - 80;
+  rollFollows(b);
   drawArrangement(); if (S.tab === "roll") drawRoll(); else if (S.tab === "tab") window.TTTab?.playhead();
+}
+// While it plays the editor goes along: to the track's next clip when it only shows one (none picked), and a page
+// further when the playhead runs off its right edge.
+function rollFollows(b) {
+  if (S.tab !== "roll" || S.drag || S.pendingSave) return;
+  let [t, c] = selClip(); if (!c) return;
+  if (!S.sel.clip && !S.sel.notes.size && (b < c.start || b >= c.start + c.length)) {
+    const next = t.clips.find((x) => !x.muted && b >= x.start && b < x.start + x.length);
+    if (next) { S.view = next.id; c = next; }
+  }
+  if (c.kind !== "midi" || shownClip !== c.id || b < c.start || b >= c.start + c.length) return;
+  const x = (b - c.start) * S.rollZoom - rollWrap.scrollLeft, w = rollWrap.clientWidth - KEYW;
+  if (x > w - 24 && x < w + 40) rollWrap.scrollLeft += x - 40;
 }
 
 // ---------------------------------------------------------------- transport (LIVE engine)
@@ -1598,7 +1866,7 @@ async function livePlay() {
 function liveState(st) {
   if (!st) return;
   const L = S.eng, flip = !!(L.st && L.st.available) !== !!st.available;
-  L.st = st; L.at = performance.now();
+  L.st = st; L.at = performance.now(); MON.read(st);
   // the LIVE key stays where it is; without an engine it is greyed out and says why
   $("#liveBtn").disabled = !st.available; $("#liveBtn").classList.toggle("on", L.on && !!st.available);
   $("#liveBtn").title = st.available ? "LIVE: play through the real-time engine (your plugins, as you edit) instead of a rendered preview"
@@ -1608,7 +1876,7 @@ function liveState(st) {
   window.Tracking?.sync(); window.Picture?.guideSync();
   if (!liveMode()) return;
   $("#playBtn").classList.toggle("on", (!!st.playing && !st.audition) || L.busy);
-  audioTag(); window.TTConsole?.meters();
+  audioTag(); window.TTConsole?.meters(); window.Desk?.meters();
   if (st.playing && !st.audition && !L.raf) L.raf = requestAnimationFrame(liveTick);
 }
 function liveTick() {
@@ -1640,7 +1908,9 @@ const LM = { want: new Map(), busy: false };
 const AUTO_TIP = "This track's volume is automated: the fader moves the whole curve up or down.";
 function liveMix(id, what, take = S.take || null) {
   const st = S.eng.st; if (!liveMode() || !st || !st.on) return;
-  LM.want.set(`${take}|${id}|${what.to || ("pan" in what ? "pan" : "db")}`, { take, ch: { id, ...what } });
+  const key = `${take}|${id}|${"fx" in what ? "fx" + what.fx : what.to || ("pan" in what ? "pan" : "db")}`, last = LM.want.get(key);
+  if (last && what.params) what = { ...what, params: { ...last.ch.params, ...what.params } };  // two settings of one effect: both go
+  LM.want.set(key, { take, ch: { id, ...what } });
   if (!LM.busy) liveMixSend();
 }
 async function liveMixSend() {
@@ -1671,10 +1941,10 @@ async function openLiveWindow(track, slot) {
 }
 const fxLabel = (f) => (f.patch ? `${f.name} · ${f.patch}` : f.name) +
   (f.sidechain ? ` ← ${(S.doc.tracks.find((x) => x.id === f.sidechain) || { name: "?" }).name}` : "");
-const canSidechain = (f) => f.type === "vst3" || (f.type === "builtin" && f.name === "compressor");
+const canSidechain = (f) => f.type === "vst3" || (f.type === "builtin" && ["compressor", "gate"].includes(f.name));
 async function ensureLibrary(force = false) {
   if (!S.library || force) {
-    [S.library, S.catalog, S.sfz] = await Promise.all([api("library_status"), api("synths_list"), api("sfz_list")]);
+    [S.library, S.catalog, S.sfz] = await Promise.all([api("library_status"), api("synths_list", { old: true }), api("sfz_list")]);
   }
 }
 function paramRows(defs, values, prefix) {
@@ -1691,12 +1961,15 @@ async function renderInspector() {
   if (!t) { box.innerHTML = `<div class="empty">Select a track (click its header).</div>`; return; }
   await ensureLibrary();
   const inst = t.instrument;
+  const kit = t.kind === "output" && t.feed ? S.doc.tracks.find((k) => k.id === (t.feed.id || t.feed.track)) : null;
+  const oldDrums = inst && inst.type === "synth" && inst.name === "drums";
   const synthDef = inst && inst.type === "synth" && S.catalog.synths[inst.name];
+  const DRUM_DIALS = { tune: [-12, 12, 0], decay: [.2, 3, 1], tone: [-1, 1, 0], punch: [-1, 1, 0], drive: [0, 1, 0], room: [0, 1, 0], level: [-40, 12, 0], pan: [-1, 1, 0] };
   const outs = S.doc.tracks.filter((x) => x.kind === "bus" && x.id !== t.id);
   const liveOk = !!(S.eng.st && S.eng.st.available);
   // The track's strip on the left, then its signal chain left to right: the instrument, each insert, an empty slot.
   const color = PALETTE[S.doc.tracks.indexOf(t) % PALETTE.length];
-  const TYPE = { synth: "BUILT-IN SYNTH", vst3: "VST3", sfz: "SFZ", builtin: "BUILT-IN", patch: "SAVED SOUND" };
+  const TYPE = { synth: "BUILT-IN SYNTH", vst3: "VST3", sfz: "SFZ", builtin: "BUILT-IN", patch: "SAVED SOUND", kit: "DRUM KIT", drum: "DRUM SOUND" };
   box.innerHTML = `<div class="insp">
   <aside class="inspStrip" style="--tc:${color}">
     <div class="inspName"><b>${esc(t.name)}</b><span class="legend">${t.kind === "midi" ? "INSTRUMENT" : t.kind.toUpperCase()} TRACK</span></div>
@@ -1709,11 +1982,19 @@ async function renderInspector() {
       <header><span class="lamp ${inst ? "green" : ""}"></span><div class="dvT"><span class="legend">${inst ? TYPE[inst.patch ? "patch" : inst.type] || esc(inst.type) : "NO INSTRUMENT"}</span>
         <b title="${inst ? esc(instLabel(inst)) : ""}">${inst ? esc(instLabel(inst)) : "Empty"}</b></div></header>
       ${synthDef ? `<p class="dvD">${esc(synthDef.description)}</p>` : ""}
-      <div class="dvK"><button class="key" id="chooseInst">${inst ? "CHANGE" : "CHOOSE"}</button><button class="key" id="audBtn" ${inst ? "" : "disabled"}>▶ HEAR</button>
+      ${inst && inst.type === "kit" ? `<p class="dvD">Swap any piece for another sound, or for the same piece of another kit, and turn its dials.</p>` : ""}
+      ${oldDrums ? `<p class="dvD">The old drum machine. This song keeps it until you choose one of the drum kits.</p>` : ""}
+      <div class="dvK">${inst && (inst.type === "kit" || oldDrums) ? `<button class="key go" id="kitBtn">${oldDrums ? "CHOOSE A KIT" : "EDIT KIT"}</button>` : ""}<button class="key" id="chooseInst">${inst ? "CHANGE" : "CHOOSE"}</button><button class="key" id="audBtn" ${inst ? "" : "disabled"}>▶ HEAR</button>
+        ${canSplit(t) ? `<button class="key" id="splitBtn" title="${kitPieces(t).length ? "Remove the tracks of the pieces: the whole kit plays on this track again" : "Kick, snare, hats and so on each get a mixer track of their own. The notes stay here"}">${kitPieces(t).length ? "ONE TRACK" : "SPLIT"}</button>` : ""}
         ${inst && inst.type === "vst3" ? `<button class="key" id="capBtn" title="Opens the plugin window on this computer: pick a sound, close the window, and it is saved as a sound you can reuse">PICK SOUND</button>` : ""}
         ${inst && inst.type === "vst3" && liveOk ? `<button class="key" data-win="inst" title="Open this plugin's window in the live engine">WINDOW</button>` : ""}</div>
       ${synthDef ? `<div class="dvP">${paramRows(synthDef.params, inst.params, "i:")}</div>` : ""}
+      ${inst && inst.type === "drum" ? `<div class="dvP"><div class="params">${Object.entries(DRUM_DIALS).map(([k, [lo, hi, def]]) => { const v = (inst.params || {})[k] ?? def, st = hi > 3 ? .5 : .05;
+        return `<label class="param"><span>${k}</span><input type="range" min="${lo}" max="${hi}" step="${st}" value="${v}" data-p="i:${k}"><input type="number" min="${lo}" max="${hi}" step="${st}" value="${v}" data-pn="i:${k}"></label>`; }).join("")}</div></div>` : ""}
     </section><span class="wire"></span>` : ""}
+    ${kit ? `<section class="dev inst"><header><span class="lamp green"></span><div class="dvT"><span class="legend">PIECE OF A KIT</span><b>${esc(t.feed.group || "Output")} of ${esc(kit.name)}</b></div></header>
+      <p class="dvD">Its notes are on ${esc(kit.name)}. Level, pan, effects and sends set here change only this piece.</p>
+      <div class="dvK">${kit.instrument && kit.instrument.type === "kit" ? `<button class="key go" id="kitBtn">EDIT KIT</button>` : ""}<button class="key" id="toKit">SHOW ${esc(kit.name.toUpperCase())}</button></div></section><span class="wire"></span>` : ""}
     ${(t.fx || []).map((f, i) => {
       const def = f.type === "builtin" && S.catalog.effects[f.name];
       return `<section class="dev ${f.bypass ? "off" : ""}">
@@ -1732,9 +2013,12 @@ async function renderInspector() {
   </div></div>`;
   const on = (sel, ev, fn) => { const el = box.querySelector(sel); if (el) el[ev] = fn; };
   on("#chooseInst", "onclick", () => openDevicePicker(true, (dev) => act("track_update", { track: t.id, instrument: dev }), null, inst ? devString(inst) : null));
+  on("#kitBtn", "onclick", () => DrumKit.open(kit ? kit.id : t.id));
+  on("#splitBtn", "onclick", () => splitKit(t, !kitPieces(t).length));
+  on("#toKit", "onclick", () => { pickTrack(kit.id); revealLane(kit.id); });
   on("#audBtn", "onclick", async () => {
     status("auditioning…", "busy");
-    try { const r = await api("audition", { instrument: devString(inst) }); status(""); playFile(r.file); if (r.silent) toast("Audition was silent - the instrument has no sound loaded"); }
+    try { const r = await api("audition", { instrument: inst.type === "kit" || inst.type === "drum" ? { type: inst.type, name: inst.name, params: inst.params || {} } : devString(inst) }); status(""); playFile(r.file); if (r.silent) toast("Audition was silent - the instrument has no sound loaded"); }
     catch (e) { toast(e.message); status("", ""); }
   });
   on("#capBtn", "onclick", () => openCapture(t));
@@ -1771,7 +2055,7 @@ function renderReport() {
   box.innerHTML = `
   <div class="card"><h3>Mix</h3><table class="kv">
     <tr><td>Loudness</td><td><b>${m.lufs} LUFS</b> (normalised ${r.normalize_gain_db >= 0 ? "+" : ""}${r.normalize_gain_db} dB)</td></tr>
-    <tr><td>True peak</td><td>${m.true_peak_dbtp} dBTP · limiter ${r.limiter_max_reduction_db} dB</td></tr>
+    <tr><td>True peak</td><td>${m.true_peak_dbtp} dBTP${S.doc && m.true_peak_dbtp > S.doc.master.ceiling_db + 0.05 ? ` <span class="warn">over your ${S.doc.master.ceiling_db} dB ceiling: render again</span>` : ""} · limiter ${r.limiter_max_reduction_db} dB</td></tr>
     <tr><td>Duration</td><td>${m.duration_s} s · ${r.loop_mode === "off" ? "one-shot" : r.loop_mode}${r.loop_seam ? ` · seam jump ${r.loop_seam.sample_jump}` : ""}</td></tr>
     <tr><td>Stereo correlation</td><td>${m.stereo_correlation}</td></tr></table>
     <div class="bars">${Object.entries(b).map(([k, v]) => `<div style="height:${(v / maxB) * 100}%" title="${k}: ${v}%"><span>${k.replace("_", "-")}<br>${v}%</span></div>`).join("")}</div><br>
@@ -1784,20 +2068,17 @@ function renderReport() {
 
 function renderBrief() {
   const box = $("#brief"); if (!S.doc) { box.innerHTML = ""; return; }
-  const br = S.doc.brief || {}, keys = Array.from(new Set(["genre", "style", "mood", "use", "game", "length", "size", "references", "arrangement", "notes", ...Object.keys(br)])).filter((k) => k !== "stills");
+  const br = S.doc.brief || {}, keys = Array.from(new Set(["genre", "style", "mood", "use", "game", "length", "size", "references", "arrangement", "notes", ...Object.keys(br)])).filter((k) => !["stills", "reference_tracks", "reference_file", "style2"].includes(k));
   // size: how big the cast starts (the crew may still grow it); length: seconds or m:ss
   const sizeSel = `<select data-b="size" title="How big the cast starts. The crew may still add parts the music calls for.">${["", "small", "medium", "full"].map((v) => `<option value="${v}"${(br.size || "") === v ? " selected" : ""}>${v || "auto (from the cue)"}</option>`).join("")}</select>`;
-  // style: a genre style sheet every seat's brief follows (auto: the genre's words pick one)
-  if (!S.styles) { S.styles = []; api("style_list", {}, null).then((l) => { S.styles = l; if (S.tab === "brief") renderBrief(); }).catch(() => {}); }
-  const styleSel = `<select data-b="style" title="A genre style sheet: each seat's brief gets that genre's craft. Auto: the genre's words pick one.">
-    <option value="none">auto${br.style ? "" : " (from the genre)"}</option>${S.styles.map((s) => `<option value="${esc(s.name)}" title="${esc(s.about)}"${s.name === br.style ? " selected" : ""}>${esc(s.title)}</option>`).join("")}</select>`;
   // screenshots kept as mood references (picture(file=<image>)): shown, not typed into
   const still = (s, i) => `/api/picture?kind=still&n=${i}${S.take ? "&take=" + encodeURIComponent(S.take) : ""}&v=${encodeURIComponent(s.file || "")}`;
   const stills = (br.stills || []).map((s, i) => `<figure><a href="${still(s, i)}" target="_blank" rel="noopener" title="Open the full image"><img loading="lazy" src="${still(s, i)}" alt="${esc(s.note || s.file || "")}"></a><figcaption>${esc(s.note || String(s.file || "").split("/").pop())}<button class="mini" data-still-rm="${i + 1}" title="Take this screenshot out of the brief">×</button></figcaption></figure>`).join("");
   box.innerHTML = `<div class="card"><h3>Brief (what the music is for)</h3><div class="grid2">
-    ${keys.map((k) => `<span>${esc(k)}</span>${k === "style" ? styleSel : k === "size" ? sizeSel : k === "notes" || k === "arrangement" ? `<textarea data-b="${k}" rows="3">${esc(br[k] || "")}</textarea>` : `<input data-b="${k}"${k === "length" ? ' placeholder="e.g. 2:30 or 90"' : ""} value="${esc(typeof br[k] === "string" ? br[k] : JSON.stringify(br[k] ?? ""))}">`}`).join("")}
+    ${keys.map((k) => `<span>${esc(k)}</span>${k === "style" ? StylePick.html("briefStyle") : k === "size" ? sizeSel : k === "notes" || k === "arrangement" ? `<textarea data-b="${k}" rows="3">${esc(br[k] || "")}</textarea>` : `<input data-b="${k}"${k === "length" ? ' placeholder="e.g. 2:30 or 90"' : ""} value="${esc(typeof br[k] === "string" ? br[k] : br[k] == null ? "" : JSON.stringify(br[k]))}">`}`).join("")}
   </div></div>
   ${stills ? `<div class="card"><h3>Stills (screenshots for the mood)</h3><div class="stillsB">${stills}</div></div>` : ""}
+  ${window.Refs ? Refs.html() : ""}
   <div class="card"><h3>Delivery</h3><div class="grid2">
     <span>Loop region</span><span>${S.doc.loop ? `${fmtPos(S.doc.loop.start)} → ${fmtPos(S.doc.loop.end)}` : "none (shift-drag on the ruler to set)"}</span>
     <span>Target loudness</span><input id="lufsIn" type="number" step="0.5" value="${S.doc.master.target_lufs}">
@@ -1805,7 +2086,12 @@ function renderBrief() {
     <span title="The longest a one-shot may ring past the end. The render stops 1 s after the reverb and releases have died away.">Max tail seconds</span><input id="tailIn" type="number" step="0.5" value="${S.doc.tail}">
   </div></div>`;
   box.querySelectorAll("[data-b]").forEach((el) => el.onchange = () => act("project_set", { brief: { [el.dataset.b]: el.value } }));
+  const genre = box.querySelector('[data-b="genre"]');
+  const guide = StylePick.wire($("#briefStyle"), { genre: () => genre.value, style: br.style, style2: br.style2,
+    onChange: (set) => act("project_set", { brief: set }) });
+  genre.oninput = guide.soon;
   box.querySelectorAll("[data-still-rm]").forEach((el) => el.onclick = () => act("picture", { remove_still: el.dataset.stillRm }).catch(() => {}));
+  if (window.Refs) Refs.wire();
   $("#lufsIn").onchange = (e) => act("project_set", { target_lufs: +e.target.value });
   $("#ceilIn").onchange = (e) => act("project_set", { ceiling_db: +e.target.value });
   $("#tailIn").onchange = (e) => act("project_set", { tail: +e.target.value });
@@ -1815,6 +2101,15 @@ function renderBrief() {
 function modal(html) { $("#modalBox").innerHTML = html; $("#modal").classList.remove("hidden"); return $("#modalBox"); }
 function closeModal() { $("#modal").classList.add("hidden"); }
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
+// Escape closes what is on top: a menu, then a dialog. It stops there, so a sheet or drawer underneath stays open.
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const up = ["#menu", "#modal"].map((q) => $(q)).find((x) => x && !x.classList.contains("hidden")); if (!up) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  // a dialog with a Cancel or Close key runs it, so whatever that key tidies up is done here too
+  const no = up.id === "modal" && [...up.querySelectorAll("button")].find((b) => /^(cancel|close)$/i.test(b.textContent.trim()));
+  if (no && !no.disabled) no.click(); else up.classList.add("hidden");
+}, true);
 // items: [label, fn]; an item without fn is a section heading.
 function menu(e, items) {
   const m = $("#menu"); m.innerHTML = ""; if (!items.length) return;
@@ -1823,8 +2118,8 @@ function menu(e, items) {
     if (fn) d.onclick = () => { m.classList.add("hidden"); fn(); }; else d.className = "mh";
     m.appendChild(d);
   });
-  m.style.left = Math.min(e.clientX, innerWidth - 200) + "px"; m.style.top = Math.min(e.clientY, innerHeight - items.length * 30 - 10) + "px";
-  m.classList.remove("hidden");
+  m.classList.remove("hidden");  // placed once its size is known: a long one scrolls and stays in the window
+  m.style.left = Math.max(4, Math.min(e.clientX, innerWidth - m.offsetWidth - 8)) + "px"; m.style.top = Math.max(4, Math.min(e.clientY, innerHeight - m.offsetHeight - 8)) + "px";
 }
 document.addEventListener("mousedown", (e) => { if (!e.target.closest("#menu")) $("#menu").classList.add("hidden"); });
 
@@ -1865,14 +2160,15 @@ async function openProjectModal() {
       <div class="fld"><span>Form</span>${formSeg("npForm")}</div>
       <div class="fld"><span>Length</span><input id="npLength" placeholder="e.g. 90 s, 2:30, about 4 minutes · blank: the crew decides"></div>
       ${Object.entries(IDEAS).map(([k, list]) => `<div class="fld"><span>${k}</span><input id="np_${k}" placeholder="type, or pick below">
-        <div class="ideas" data-for="np_${k}">${list.map((x) => `<button type="button" class="mini">${esc(x)}</button>`).join("")}</div></div>`).join("")}
+        <div class="ideas" data-for="np_${k}">${list.map((x) => `<button type="button" class="mini">${esc(x)}</button>`).join("")}</div>${k === "genre" ? StylePick.html("npStyle") : ""}</div>`).join("")}
       <div class="phGo"><button type="submit" class="key go" id="npCreate">CREATE PROJECT</button></div>
     </form></div>` });
   const items = cards.map((c) => ({ ...c, id: c.path, dim: c.exists === false,
     hay: [c.name, c.path, c.key, ...Object.values(c.brief || {}).filter((v) => typeof v === "string")].join(" ").toLowerCase(), f: {} }));
   const bySort = { edited: (a, b) => (b.modified || 0) - (a.modified || 0), name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) };
   let sort = "edited";
-  const briefLine = (c) => Object.values(c.brief || {}).filter((v) => v && typeof v === "string").join(" · ");
+  const said = (c) => Object.entries(c.brief || {}).filter(([k, v]) => v && typeof v === "string" && !["style", "style2"].includes(k));
+  const briefLine = (c) => said(c).map(([, v]) => v).join(" · ");
   const open = async (it) => {
     if (it.exists === false) { toast("That project's folder is gone"); return; }
     Sheet.close(true);
@@ -1939,7 +2235,10 @@ async function openProjectModal() {
     const inp = $("#" + g.dataset.for), have = inp.value.split(",").map((s) => s.trim()).filter(Boolean);
     const i = have.indexOf(b.textContent); if (i >= 0) have.splice(i, 1); else have.push(b.textContent);
     inp.value = have.join(", "); b.classList.toggle("on", i < 0);
+    if (inp.id === "np_genre") guide.refresh();
   }));
+  const guide = StylePick.wire($("#npStyle"), { genre: () => $("#np_genre").value });
+  $("#np_genre").oninput = guide.soon;
   let taps = [];
   $("#npTap").onclick = () => {
     const now = performance.now(); taps = taps.filter((t) => now - t < 2500); taps.push(now);
@@ -1950,6 +2249,7 @@ async function openProjectModal() {
     const name = $("#npName").value.trim(); if (!name) { toast("Give the project a name"); $("#npName").focus(); return; }
     const brief = {}; Object.keys(IDEAS).forEach((k) => { const v = $("#np_" + k).value.trim(); if (v) brief[k] = v; });
     if (formV) brief.form = formV;
+    for (const k in guide.pick) if (guide.pick[k] !== "auto") brief[k] = guide.pick[k];
     const len = $("#npLength").value.trim(); if (len) brief.length = len;
     // read every field before the sheet closes: closing removes the form from the page
     const args = { name, tempo: +$("#npTempo").value, key: `${$("#npRoot").value} ${$("#npMode").value}`, time_sig: sig, brief };
@@ -1958,8 +2258,8 @@ async function openProjectModal() {
   };
 }
 // ---------------------------------------------------------------- choosers and forms as sheets (sheet.js)
-const DEV_SRC = { patch: "Saved sounds", vst3: "Plug-ins", sfz: "SFZ", synth: "Built-in", builtin: "Built-in" };
-const devFrom = (i) => i.by === "built-in" ? "TuneTrack" : i.by;
+const DEV_SRC = { kit: "Drum kits", patch: "Saved sounds", vst3: "Plug-ins", sfz: "SFZ", synth: "Built-in", builtin: "Built-in" };
+const devFrom = (i) => i.by === "built-in" ? "TuneTrack" : i.source === "kit" ? `TuneTrack · ${i.by}` : i.by;
 async function deviceItems(instrument) {
   const all = (await api("catalog", { kind: instrument ? "instrument" : "effect" })).items;
   return all.map((i) => ({ ...i, dim: i.missing, f: { source: DEV_SRC[i.source], type: i.type, maker: i.maker },
@@ -1973,7 +2273,7 @@ function deviceBrowser(host, items, instrument, opts) {
   const hear = opts.hear;
   return pickList(host, {
     items, current: opts.current, placeholder: instrument ? "SEARCH SOUNDS, PLUG-INS, TAGS" : "SEARCH EFFECTS",
-    groups: [{ key: "source", label: "Source", order: ["Saved sounds", "Built-in", "SFZ", "Plug-ins"] }, { key: "type", label: "Type" }, { key: "maker", label: "Maker" }],
+    groups: [{ key: "source", label: "Source", order: ["Saved sounds", "Drum kits", "Built-in", "SFZ", "Plug-ins"] }, { key: "type", label: "Type" }, { key: "maker", label: "Maker" }],
     cols: "minmax(0,1.3fr) minmax(0,1fr) 132px", head: ["Name", "From", "Type"], tip: opts.tip || "Double-click or Enter loads it",
     empty: "Nothing matches. Clear the search or a filter.",
     row: (i) => `<span class="dpN">${i.id === opts.current ? `<span class="lamp amber" title="In use"></span>` : ""}<b>${esc(i.name)}</b>${i.new ? `<em class="tag stale">NEW</em>` : ""}</span>
@@ -2057,8 +2357,8 @@ async function openAddTrack(kind = "midi") {
   });
   const onHi = (i) => {
     P.inst = i; el.querySelector("#atInst").textContent = `${i.name} · ${devFrom(i)}`;
-    if (!P.roled) role.value = i.role || "";
-    if (!P.named && P.kind === "midi") name.value = title(i.role || i.name);
+    if (!P.roled) role.value = i.role || (i.source === "kit" ? "drums" : "");
+    if (!P.named && P.kind === "midi") name.value = title(i.role || (i.source === "kit" ? "drums" : i.name));
   };
   function setKind(k) {
     P.kind = k;
@@ -2239,7 +2539,7 @@ function openExportModal() {
     const args = { format: P.fmt, bits: P.bits, loop: P.loop, normalize: P.norm, stems: P.stems, layers: P.layers, midi: P.midi };
     if ($("#exOut").value.trim()) args.out = $("#exOut").value.trim();
     Sheet.close(true); status("rendering…", "busy");
-    try { S.lastRender = await api("render", args); status("exported"); document.querySelector('#tabs button[data-tab="report"]').click(); }
+    try { S.lastRender = await api("render", args); S.lastStale = false; audioTag(); status("exported"); document.querySelector('#tabs button[data-tab="report"]').click(); }
     catch (e) { toast(e.message); status("render failed", "err"); }
   };
   el.querySelector("#exGo").onclick = go;

@@ -53,8 +53,9 @@ def dest_track(p: Project, t: Track, c: Clip, track: str | None = None, rows: in
     if track:
         d = p.track(track)
     elif rows:
-        i = min(len(p.tracks) - 1, max(0, p.tracks.index(t) + int(rows)))
-        d = p.tracks[i]
+        # rows are counted without the buses: they hold no clips, and the Desk shows them under all the others
+        able = [x for x in p.tracks if x.kind != "bus" or x is t]
+        d = able[min(len(able) - 1, max(0, able.index(t) + int(rows)))]
     else:
         return t
     if d is not t:

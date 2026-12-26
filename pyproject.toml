@@ -18,6 +18,10 @@ dependencies = [
     "soundfile>=0.14.0",
 ]
 
+[project.optional-dependencies]
+# beats and chords of reference tracks (chordbeat.py)
+chords = ["onnxruntime>=1.24"]
+
 [project.scripts]
 tunetrack = "tunetrack:main"
 tunetrack-mcp = "tunetrack.mcp_server:main"

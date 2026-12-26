@@ -1,6 +1,7 @@
 ---
 title: Jazz
-match: jazz, swing, big band, bebop, bop, hard bop, cool jazz, jazz trio, piano trio, jazz quartet, combo, bossa, bossa nova, latin jazz, noir, film noir, dark jazz, jazz lounge, lounge, smooth jazz, fusion, jazz fusion, modal jazz, ragtime
+match: jazz, swing, big band, bebop, bop, hard bop, cool jazz, jazz trio, piano trio, jazz quartet, bossa, bossa nova, latin jazz, film noir, dark jazz, jazz lounge, lounge, smooth jazz, fusion, jazz fusion, modal jazz, ragtime, gypsy jazz, manouche
+setting: noir, combo
 about: Players listening to each other: swung 8ths, a walking bass, seventh chords that move, a tune then solos.
 ---
 

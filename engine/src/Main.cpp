@@ -969,6 +969,8 @@ public:
         auto o = status();
         o->setProperty ("ev", "tick");
         o->setProperty ("peaks", session.peaks());
+        o->setProperty ("gr", session.reductions());
+        o->setProperty ("stereo", session.stereo());
         o->setProperty ("edits", session.windowEdits());
         juce::Array<juce::var> ins;
         if (auto* d = deviceManager.getCurrentAudioDevice())

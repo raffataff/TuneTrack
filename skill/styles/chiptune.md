@@ -1,6 +1,7 @@
 ---
 title: Chiptune
 match: chiptune, chip tune, chip, 8-bit, 8 bit, 8bit, nes, famicom, game boy, gameboy, bitpop, retro console
+leads: yes
 about: A console sound chip: two pulse voices, a triangle bass, noise drums. Every note on the grid.
 ---
 

@@ -40,7 +40,9 @@ FORM_FIELDS = ("tempo", "tempo_changes", "time_sig", "key", "length", "loop", "p
 BRIEF_FIELDS = ("name",)
 MASTER_FIELDS = ("sample_rate", "tail", "eq_engine")
 TRACK_META = ("name", "kind", "role", "layer", "color", "input")
-TRACK_MIX = ("volume_db", "pan", "mute", "solo", "output", "sends", "fx")
+TRACK_MIX = ("volume_db", "pan", "mute", "solo", "solo_safe", "group", "output", "sends", "fx")
+# what a mix field reads as when a track does not carry it
+MIX_BLANK = {"volume_db": 0, "pan": 0, "mute": False, "solo": False, "solo_safe": False, "group": "none", "output": "master"}
 CLIP_META = ("name", "muted", "color", "lane")
 CATEGORIES = (roles.FORM, roles.BRIEF, roles.TRACKS, roles.SOUND, roles.MIX, roles.NOTES, roles.MASTER)
 _EPS = 1e-6
@@ -150,6 +152,8 @@ def _rename_ids(doc: dict, mapping: dict[str, str]) -> None:
         t["id"] = mapping.get(t["id"], t["id"])
         if t.get("output"):
             t["output"] = mapping.get(t["output"], t["output"])
+        if t.get("feed"):
+            t["feed"] = {**t["feed"], "track": mapping.get(t["feed"].get("track"), t["feed"].get("track"))}
         for s in t.get("sends", []):
             s["to"] = mapping.get(s["to"], s["to"])
         for f in t.get("fx", []):
@@ -157,7 +161,16 @@ def _rename_ids(doc: dict, mapping: dict[str, str]) -> None:
                 f["sidechain"] = mapping.get(f["sidechain"], f["sidechain"])
         for c in t.get("clips", []):
             c["id"] = mapping.get(c["id"], c["id"])
-    for f in (doc.get("master") or {}).get("fx", []):
+    chains = [(doc.get("master") or {}).get("fx", [])]
+    for sc in (doc.get("scenes") or {}).values():  # the stored mixes name tracks by id too
+        sc["tracks"] = {mapping.get(i, i): t for i, t in (sc.get("tracks") or {}).items()}
+        for t in sc["tracks"].values():
+            t["output"] = mapping.get(t.get("output"), t.get("output"))
+            for s in t.get("sends", []):
+                s["to"] = mapping.get(s["to"], s["to"])
+            chains.append(t.get("fx", []))
+        chains.append((sc.get("master") or {}).get("fx", []))
+    for f in (f for chain in chains for f in chain):
         if f.get("sidechain"):
             f["sidechain"] = mapping.get(f["sidechain"], f["sidechain"])
 
@@ -346,6 +359,7 @@ def merge(base: dict, src: dict, dst: dict, prefer: str | None = None, remap: st
     for k in MASTER_FIELDS:
         _set(out, k, m.three(k, roles.MASTER, base.get(k), src.get(k), dst.get(k)))
     out["master"] = m.three_dict("master", roles.MASTER, base.get("master"), src.get("master"), dst.get("master"))
+    _set(out, "scenes", m.three_dict("scene", roles.MIX, base.get("scenes"), src.get("scenes"), dst.get("scenes")) or None)
     out["markers"] = m.timeline("markers", roles.FORM, base.get("markers"), src.get("markers"), dst.get("markers"),
                                 lambda e: (e.get("at", 0), e.get("at", 0)))
     out["chord_track"] = m.timeline("chord track", roles.FORM, base.get("chord_track"), src.get("chord_track"),
@@ -399,6 +413,11 @@ def _tidy(doc: dict, notes: list[str], incoming: set[str], settled: set[str]) ->
                 n += 1
             notes.append(f"track '{base_name}' was added on both sides: the incoming one is now '{t['name']}'")
     ids = {t["id"] for t in tracks}
+    lost = [t for t in tracks if t.get("feed") and t["feed"].get("track") not in ids]
+    for t in lost:  # a piece of a split kit whose kit is gone
+        notes.append(f"track '{t['name']}' went with its drum kit")
+        tracks.remove(t)
+    ids -= {t["id"] for t in lost}
     for t in tracks:
         if t.get("output") and t["output"] != "master" and t["output"] not in ids:
             notes.append(f"{t['name']}: its output bus is gone, now routed to master")
@@ -439,6 +458,10 @@ def changes(base: dict, doc: dict) -> list[dict]:
     for k in dict.fromkeys([*bm, *dm]):
         if bm.get(k) != dm.get(k):
             add(roles.MASTER, f"master / {k}", "effects chain changed" if k == "fx" else f"{_brief(bm.get(k))} -> {_brief(dm.get(k))}")
+    bs, ds = base.get("scenes") or {}, doc.get("scenes") or {}
+    for k in sorted({*bs, *ds}):
+        if bs.get(k) != ds.get(k):
+            add(roles.MIX, f"scene {k}", "removed" if k not in ds else "stored" if k not in bs else "changed")
     for k, label, span in (("markers", "markers", lambda e: (e.get("at", 0), e.get("at", 0))),
                            ("chord_track", "chord track", lambda e: (e.get("at", 0), e.get("at", 0) + e.get("len", 0)))):
         b, d = base.get(k) or [], doc.get(k) or []
@@ -475,8 +498,7 @@ def changes(base: dict, doc: dict) -> list[dict]:
         for k in TRACK_MIX:
             if b.get(k) != t.get(k):
                 add(roles.MIX, name, f"{k} changed" if k in ("sends", "fx") else
-                    f"{k} {_brief(b.get(k) or (0 if k in ('volume_db', 'pan') else False if k in ('mute', 'solo') else 'master'))}"
-                    f" -> {_brief(t.get(k) or (0 if k in ('volume_db', 'pan') else False if k in ('mute', 'solo') else 'master'))}")
+                    f"{k} {_brief(b.get(k) or MIX_BLANK[k])} -> {_brief(t.get(k) or MIX_BLANK[k])}")
         if (b.get("automation") or {}) != (t.get("automation") or {}):
             add(roles.MIX, name, "automation changed")
         nb, nd = _abs_notes(b.get("clips", [])), _abs_notes(t.get("clips", []))

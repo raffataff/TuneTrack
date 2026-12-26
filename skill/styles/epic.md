@@ -1,6 +1,8 @@
 ---
 title: Epic hybrid
-match: epic, battle, boss, boss fight, hybrid, hybrid orchestral, trailer, war, combat, heroic, action orchestral, energetic orchestral
+match: epic orchestral, hybrid orchestral, action orchestral, energetic orchestral, orchestral battle, orchestral boss, trailer
+loose: epic, hybrid, battle, boss, boss fight
+setting: war, combat, heroic
 about: Battle and boss music: orchestra plus synths and big drums, driven by ostinatos, built in waves.
 ---
 

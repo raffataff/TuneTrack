@@ -1,6 +1,8 @@
 ---
 title: East Asian
-match: east asian, asian, japanese, japan, feudal japan, edo, samurai, ninja, shinobi, shrine, zen, chinese, china, wuxia, xianxia, kung fu, martial arts, dynasty, korean, koto, shakuhachi, erhu, guzheng, shamisen, taiko
+match: east asian, asian, japanese, japan, feudal japan, edo, samurai, ninja, shinobi, chinese, china, wuxia, xianxia, kung fu, martial arts, korean, koto, shakuhachi, erhu, guzheng, shamisen
+loose: shrine, zen
+setting: dynasty, taiko
 about: Pentatonic modes and space: koto, shakuhachi, erhu or guzheng over taiko or silence, sounds that bend and breathe.
 ---
 
@@ -26,7 +28,8 @@ about: Pentatonic modes and space: koto, shakuhachi, erhu or guzheng over taiko 
   glissandos into phrase starts, and tremolo on long notes.
 - Heterophony instead of harmony: double the tune with ornaments on a second instrument.
 - Build battle cues in waves of taiko and ensemble drums, with a shrill flute or erhu above.
-- Humanise the solos (timing_ms=15-30) and use cc("bend") for the bends and slides that define the style.
+- Humanise the solos (timing_ms=15-30) and use cc("bend") for the bends and slides that
+  define the style: a built-in synth moves two semitones each way at full bend; grace notes for wider steps.
 
 ## rhythm
 - Taiko: big unison hits on downbeats, rolls building to accents, kakegoe-like shouts as events; patterns that

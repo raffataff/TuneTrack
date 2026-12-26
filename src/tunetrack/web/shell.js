@@ -13,6 +13,24 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !pop.classList.contains("hidden")) close(); });
   addEventListener("resize", () => { if (!pop.classList.contains("hidden")) place(); });
 
+  // ---------------------------------------------------------------- the top bar: as much of it as the window holds
+  // Each step (style.css #top.f1 to f7) gives up a little more; the first that keeps EXPORT inside the window stays.
+  const bar = $s("#top"), lastKey = $s("#exportBtn"), STEPS = 7;
+  const fits = () => lastKey.getBoundingClientRect().right <= bar.getBoundingClientRect().right - parseFloat(getComputedStyle(bar).paddingRight) + 0.5;
+  const fitBar = () => {
+    bar.classList.add("measuring");
+    for (let k = 1; k <= STEPS; k++) bar.classList.remove("f" + k);
+    for (let k = 1; k <= STEPS && !fits(); k++) bar.classList.add("f" + k);
+    bar.classList.remove("measuring");
+  };
+  let fitAt = 0;
+  const fitSoon = () => { cancelAnimationFrame(fitAt); fitAt = requestAnimationFrame(fitBar); };
+  addEventListener("resize", fitSoon); addEventListener("tt-fonts", fitSoon);
+  const sized = new ResizeObserver(fitSoon);  // a longer project name, a count, a key that changes its words
+  bar.querySelectorAll(".zone > *, .zone .grp > *").forEach((el) => sized.observe(el));
+  document.fonts?.ready.then(fitSoon);
+  fitBar();
+
   // ---------------------------------------------------------------- SETUP: the fonts
   // Four roles, each a CSS variable (style.css): labels, text, the green-glass displays and numbers. A choice is a
   // font installed on this computer; "" keeps the built-in one. Kept in ui_prefs as "fonts" (and in localStorage,

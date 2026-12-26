@@ -2,7 +2,7 @@
 // audio tracks record, MIDI keyboards playing armed tracks), the tracks, the buses (a bus feeding another bus
 // sits a column further left), the master and the output. Drag a track's OUT onto a bus or the master to route it,
 // drag its SEND onto a bus to add a send, click a cable to change or remove it. Every edit is one act() call.
-// Loaded after app.js and shares its globals (S, $, act, esc, menu, toast, trackColor, instLabel, liveMode, ...).
+// Loaded after app.js and shares its globals (S, $, act, esc, menu, toast, trackColor, soundName, liveMode, ...).
 "use strict";
 
 window.TTCables = (() => {
@@ -19,7 +19,7 @@ window.TTCables = (() => {
   const eng = () => (S.eng.st && S.eng.st.on ? S.eng.st : null);
   const armedMap = () => (eng() && !eng().audition && eng().armed) || {};
   const fxLabel = (f) => { const n = String(f.name || f.type || "?"); return f.type === "builtin" ? n[0].toUpperCase() + n.slice(1) : n; };
-  const subLine = (t) => t.kind === "midi" ? (t.instrument ? instLabel(t.instrument) : "No instrument")
+  const subLine = (t) => t.kind === "midi" ? (t.instrument ? soundName(t.instrument) : "No instrument")
     : t.kind === "audio" ? "Audio · " + (t.input && t.input.length ? "In " + t.input.join("+") : "no input")
     : t.kind === "output" ? (t.feed?.group || "Output") + " · out of " + ((tracks().find((k) => k.id === (t.feed?.id || t.feed?.track)) || {}).name || "?")
     : "Bus · " + tracks().filter((x) => x.output === t.id || (x.sends || []).some((s) => s.to === t.id)).length + " sources";

@@ -1,6 +1,7 @@
 ---
 title: Blues
-match: blues, the blues, delta blues, chicago blues, texas blues, electric blues, blues rock, 12 bar, twelve bar, 12 bar blues, shuffle, jump blues, piano blues, boogie woogie, juke joint, slide guitar, bottleneck, swamp, bayou, harmonica blues, slow blues
+match: blues, the blues, delta blues, chicago blues, texas blues, electric blues, blues rock, 12 bar, twelve bar, 12 bar blues, shuffle, jump blues, piano blues, boogie woogie, juke joint, slide guitar, bottleneck, harmonica blues, slow blues
+setting: swamp, bayou
 about: Call and response over twelve bars: a shuffle, dominant chords, blue notes bent between major and minor.
 ---
 
@@ -38,7 +39,8 @@ about: Call and response over twelve bars: a shuffle, dominant chords, blue note
 ## sound
 - A sampled kit with brushes or sticks, an upright or electric bass, clean or crunchy electric guitar (a
   hollow-body works), piano, [organ] (a rotary organ is classic), harmonica, tenor sax.
-- Acoustic Delta: a steel-string or resonator-like guitar ([pluck] as a stand-in); the slide comes from pitch bends the arranger writes.
+- Acoustic Delta: a steel-string or resonator-like guitar ([pluck] as a stand-in); the slide
+  comes from pitch bends the arranger writes, up to two semitones each way on [pluck] and most sampled guitars.
 
 ## mix
 - A band in a room: lead upfront and centre, rhythm guitar and piano to the sides, bass and kick centre, a

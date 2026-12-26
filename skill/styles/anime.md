@@ -1,6 +1,7 @@
 ---
 title: Anime, J-pop, JRPG
 match: anime, anisong, anime opening, anime op, anime ending, anime ed, j pop, j-pop, jpop, j rock, j-rock, jrock, city pop, japanese city pop, idol, jrpg, jrpg battle, jrpg town, visual novel, shonen, shounen, shojo, magical girl, mecha, vocaloid, denpa, japanese pop, japanese rock
+leads: yes
 about: Big feelings fast: busy chord changes, key lifts, a soaring melody over a band that never stops moving.
 ---
 
