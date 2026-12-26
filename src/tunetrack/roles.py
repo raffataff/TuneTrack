@@ -15,7 +15,7 @@ FORM, BRIEF, NOTES, SOUND, MIX, MASTER, TRACKS = "form", "brief", "notes", "soun
 # project_list is left out: a seat works on its own project (unseated clients get every tool).
 READ = {"status", "project_info", "notes_read", "score", "analyze", "theory", "knowledge", "plugins_list",
         "patches_list", "synths_list", "drum_kits", "sfz_list", "sfz_info", "plugin_params"}
-HEAR = {"render", "listen", "audition"}
+HEAR = {"render", "listen", "scope", "audition"}
 try:  # hear() only when a listening model is set up: a tool that always fails wastes every seat's calls
     from .hear import ready as _ears_ready
     if _ears_ready():

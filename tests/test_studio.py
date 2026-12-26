@@ -466,7 +466,7 @@ def test_tools_are_listed_without_schema_labels_and_still_check_their_arguments(
 
     from tunetrack import mcp_server
     tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
-    assert len(tools) == len(mcp_server.TOOLS) == 87
+    assert len(tools) == len(mcp_server.TOOLS) == 88
 
     def labels(o):
         if isinstance(o, dict):
@@ -477,7 +477,7 @@ def test_tools_are_listed_without_schema_labels_and_still_check_their_arguments(
     props = tools["task_add"].input_schema["properties"]
     assert {"seat", "title"} <= set(props) and props["title"] == {"type": "string"}  # a parameter, not a label
     assert tools["track_update"].input_schema["required"] == ["track"]
-    assert sum(len(json.dumps(t.input_schema)) for t in tools.values()) < 33400  # 29,700 plus 1,000 for the two cue-review tools, 150 for split on track_add/update 850 for fx_move and mix_scene, 600 for drum_kits, 300 for reference, 450 for balance, and 350 for compare
+    assert sum(len(json.dumps(t.input_schema)) for t in tools.values()) < 33750  # 29,700 plus 1,000 for the two cue-review tools, 150 for split on track_add/update 850 for fx_move and mix_scene, 600 for drum_kits, 300 for reference, 450 for balance, 350 for compare, and 350 for scope
 
     async def call(name, args):
         return await mcp_server.mcp.call_tool(name, args)

@@ -496,6 +496,56 @@ def _track_notes(t: Track) -> list[tuple[float, Note]]:
             for n in c.notes if n.start < c.length - 1e-9]
 
 
+def sounding_notes(p: Project, tracks, start: float = 0.0) -> list[tuple[float, float, int]]:
+    """(start s, end s, pitch) of every note in these tracks, drums left out, timed from the song's beat `start`:
+    what scope checks a peak against (a note's partials come and go with it, a resonance does not)."""
+    tm = p.tempo_map()
+    t0 = tm.sec(start)
+    out = []
+    for t in tracks:
+        if t.kind != "midi" or t.mute or _is_drum_track(t, None):
+            continue
+        for s_, n in _track_notes(t):
+            out.append((tm.sec(s_) - t0, tm.sec(s_ + n.dur) - t0, int(n.pitch)))
+    return out
+
+
+def _players(p: Project, t: Track, seen: frozenset = frozenset()) -> list[Track]:
+    """The tracks whose notes are heard on `t`: itself, the kit an output track is a piece of, or what feeds a bus
+    (through its sends and other buses too)."""
+    if t.id in seen:
+        return []
+    seen = seen | {t.id}
+    if t.kind == "output":
+        return [x for x in p.tracks if x.id == (t.feed or {}).get("track")]
+    if t.kind != "bus":
+        return [t]
+    found = {y.id: y for x in p.tracks if x.output == t.id or any(sd.get("to") == t.id for sd in x.sends)
+             for y in _players(p, x, seen)}
+    return list(found.values())
+
+
+def scope_part(p: Project, t: Track, start: float = 0.0) -> tuple[list[tuple[float, float, int]], bool]:
+    """(notes, is drums) of what is heard on one track or bus, for scope to judge its peaks by."""
+    who = _players(p, t)
+    return sounding_notes(p, who, start), bool(who) and all(_is_drum_track(x, None) for x in who)
+
+
+def scope_stems(p: Project, post: dict, a: int, b: int, start: float = 0.0) -> dict:
+    """The mix's tracks for scope: {name: (their audio over samples a:b, their notes, is drums)}. A group bus is left
+    out: it holds all its tracks, so it would take the blame for each of them. A send bus (a reverb) counts."""
+    out = {}
+    for t in p.tracks:
+        sig = post.get(t.id)
+        if sig is None or float(np.abs(sig[:, a:b]).max(initial=0)) < 1e-6:
+            continue
+        if t.kind == "bus" and any(x.output == t.id for x in p.tracks):
+            continue
+        name = f"{t.name} (bus)" if t.kind == "bus" else t.name
+        out[name] = (sig[:, a:b], *scope_part(p, t, start))
+    return out
+
+
 def _is_drum_track(t: Track, meta: dict | None) -> bool:
     if (t.role or "").lower() in DRUM_ROLES:
         return True
@@ -922,6 +972,19 @@ def report(p: Project, r, references: list[dict] | None = None, probe: bool = Tr
         if info:
             verify[t.name] = info
         warns += w
+
+    # the scope's meters on the mix as delivered (limited): squash, phase, lopsided bands, resonances
+    try:
+        from . import scope
+        from .engine import limiter
+        a = int(tm.sec(span[0]) * sr) if span else 0
+        b = min(music_n, int(tm.sec(span[1]) * sr)) if span else music_n
+        lim, _gr = limiter(master[:, :music_n], sr, float(p.master.get("ceiling_db", -1.0)))
+        off = span[0] if span else 0.0
+        warns += scope.mix_warnings(lim[:, a:b], sr, lambda t: f"bar {int(tm.beat(t + tm.sec(off)) // bpb) + 1}",
+                                    sounding_notes(p, p.tracks, off), scope_stems(p, r.post, a, b, off))
+    except Exception as e:  # noqa: BLE001 - the rest of the report stands without it
+        warns.append(f"scope meters failed: {type(e).__name__}: {e}")
 
     out = {"levels": f"as delivered: mix normalised to {target} LUFS (before the limiter)",
            "energy_arc": arc, "sections": sections, "bar_lufs": bar_lufs,

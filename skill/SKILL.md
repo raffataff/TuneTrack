@@ -267,6 +267,12 @@ reharmonised cadence, drums opened up).
    per plugin track, cached after). `reference()` recordings used for the mix are compared here: tone per octave at equal loudness.
    `score()` tells you what the notes do, `listen()` what the audio does: a part can be right in the score and buried in the mix,
    or loud and clear but off the chord. Use both.
+   `scope()` is the mixing meter (the user's OmniScope analyser, measured on the render): PSR shows a squashed mix and where,
+   correlation/width/mono loss per band catch phase trouble, wide bass and lopsided panning, the spectrum tilt and bumps say
+   which band sticks out, and `resonances` give the exact Hz (and note) of narrow peaks. Run `scope(target="<track>")` before
+   EQing a part and cut what it names; on the mix each resonance names the `track` carrying it. A peak marked `music` comes
+   and goes with that part's notes (a harmonic, or a bell's or synth's own partial): its timbre, not a fault. Its `png` shows loudness over time,
+   the mid/side spectrum and a goniometer. listen() already includes its warnings for the whole mix.
    A relative request ("darker", "softer drums", "same tune, slower") is checked with `compare(before)`: `before` is the original
    song, or the `rev` that `project_info()` showed before you started. "About the same" on what was meant to change means it did
    not change enough, whatever the settings say.

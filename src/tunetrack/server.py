@@ -362,6 +362,15 @@ async def static(req: Request):
     return FileResponse(f)
 
 
+async def omniscope(req: Request):
+    """OmniScope (the user's audio analyser, vendored in web/omniscope/): its page, scripts and images."""
+    root = (WEB / "omniscope").resolve()
+    f = (root / req.path_params["name"]).resolve()
+    if root not in f.parents or not f.is_file():
+        return Response(status_code=404)
+    return FileResponse(f)
+
+
 async def ping(_req: Request):
     return JSONResponse({"tunetrack": True})
 
@@ -721,7 +730,8 @@ async def picture_file(req: Request):
 
 
 app = _HostGuard(Starlette(routes=[
-    Route("/", index), Route("/web/{name}", static), Route("/api/ping", ping), Route("/api/version", version),
+    Route("/", index), Route("/web/omniscope/{name:path}", omniscope), Route("/web/{name}", static),
+    Route("/api/ping", ping), Route("/api/version", version),
     Route("/api/state", state), Route("/api/call", call, methods=["POST"]), Route("/api/audio", audio), Route("/api/picture", picture_file),
     Route("/api/reference", reference_upload, methods=["POST"]),
     Route("/api/peaks", peaks), Route("/api/drum", drum),

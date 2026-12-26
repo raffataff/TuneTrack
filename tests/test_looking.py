@@ -12,7 +12,7 @@ from tunetrack import api, config, knowledge, mcp_server, studio, takes
 LOOKS = {
     "status", "project_list", "project_info", "picture_frames", "notes_read", "theory", "knowledge", "plugins_list",
     "plugin_params", "patches_list", "synths_list", "sfz_list", "sfz_info", "audition", "phrasing_report", "score",
-    "analyze", "listen", "studio_status", "report_list", "report_read", "take_diff", "compare",
+    "analyze", "listen", "studio_status", "report_list", "report_read", "take_diff", "compare", "scope",
 }
 # What TuneTrack makes again by itself: caches, pictures of the notes, test phrases. Everything else is the user's.
 WORKING = {"renders", "cache", "audition", "auditions", "sheets"}
@@ -79,6 +79,7 @@ def test_looking_changes_nothing_of_the_users(song, tmp_path):
         "sfz_info": {"path": str(sfz)}, "audition": {"instrument": "synth:pad", "phrase": "C4:q"},
         "phrasing_report": {}, "score": {}, "analyze": {}, "listen": {}, "studio_status": {}, "report_list": {},
         "report_read": {"report": report}, "take_diff": {"take": take}, "compare": {"before": take},
+        "scope": {},
     }
     # these two need a plugin or a video: test_picture.py calls picture_frames, plugin_params reads a loaded plugin
     assert LOOKS - set(calls) == {"plugin_params", "picture_frames"}

@@ -241,6 +241,12 @@ on. The full report is also saved to `renders/listen.json`.
   per octave at equal loudness, loudness range, crest, brightness and width. A bar range is held against the section of the
   reference closest to it in level.
 
+`scope()` is the mixing meter, for the mix, one track or bus, or an audio file (`tunetrack call scope '{"target": "Bass"}'`):
+loudness with PSR (how squashed the mix is, and where), stereo and mono safety per octave band, the tilt and bumps of the
+spectrum, and the exact frequency of narrow resonances with the track that carries each. A peak that follows a part's notes is
+marked as music. It draws one picture: loudness over time, mid/side spectrum and goniometer. `listen()` includes its warnings.
+To look yourself, the **OmniScope** button beside a render in the report opens that file in the OmniScope analyser.
+
 `compare(before)` answers the other question: did this version become what was asked for? It renders both and reports what
 changed and what did not: notes (rewritten, only played differently, identical), length, loudness, brightness and tone per
 octave, each part's level against the whole band, the same per section, and every setting that differs. `before` is another
@@ -437,6 +443,7 @@ src/tunetrack/
   analysis.py   loudness/spectrum/loop-seam/note checks, piano-roll and spectrogram images
   harmony.py    chord track, chord inference, score() text view, harmony check (clashes, parallels, crossings)
   listening.py  listen(): per-section measurements, masking, probe renders that verify each instrument, reference compare
+  scope.py      scope(): mixing meters (loudness and PSR, stereo per band, spectrum tilt, resonances)
   compare.py    compare(): what changed between two versions, in the notes, the settings and the sound
   reference.py  reference tracks: measure a recording (mix, sections, tempo, key), what is borrowed from each
   chordbeat.py  beats, bar lines and chords of a recording by two small models (optional: onnxruntime)

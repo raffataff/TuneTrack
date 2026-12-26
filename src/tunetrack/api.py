@@ -2823,6 +2823,97 @@ def listen(project: str | None = None, reference: str | None = None, probe: bool
     return res
 
 
+def scope(project: str | None = None, target: str = "mix", start=None, end=None, section: str | None = None,
+          images: bool = True) -> dict:
+    """OmniScope's meters on the mix as delivered (normalised + limited), one track or bus in the mix (at the mix's
+    normalisation gain), or an audio file: loudness (integrated, momentary/short-term max, LRA, PLR, PSR), stereo
+    (correlation, width, mono loss, per-band balance), spectrum tilt and bulges, resonances, warnings; images=True
+    also writes one PNG (loudness timeline, spectrum, goniometer)."""
+    import numpy as np
+
+    from . import listening, scope as sc
+    tgt = (target or "mix").strip()
+    as_file = Path(tgt).suffix.lower() in (".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff") or Path(tgt).is_file()
+    p = None if as_file and not project and not _state().get("current") else load(project)
+    t0 = time.time()
+    notes, drums, part, stems, label, marks = None, False, False, None, tgt, []
+    where = None
+    if as_file:
+        f = Path(tgt)
+        if p is not None and not f.is_absolute() and (session_root(p.path) / tgt).is_file():
+            f = session_root(p.path) / tgt
+        if not f.is_file():
+            raise FileNotFoundError(f"no audio file at {f}")
+        import soundfile as sf
+        data, sr = sf.read(str(f), dtype="float32", always_2d=True)
+        audio = data[:, :2].T if data.shape[1] > 1 else np.repeat(data.T, 2, axis=0)
+        a, b = 0, audio.shape[1]
+        if p is not None and (start is not None or end is not None or section):
+            s, e = _span(p, start, end, section, through=True)
+            tm = p.tempo_map()
+            a, b = int(tm.sec(s) * sr), int(tm.sec(e) * sr) if e is not None else b
+        audio = audio[:, a:b]
+        label = f.name
+    else:
+        r = engine.Renderer(p)
+        r.run()
+        sr, tm, bpb = r.sr, r.tm, p.beats_per_bar
+        song_end = max(p.end, bpb)
+        music_n = min(r.master.shape[1], int(round(tm.sec(song_end) * sr)))
+        target_lufs = float(p.master.get("target_lufs", -16.0))
+        if p.loop and p.loop["end"] > p.loop["start"]:
+            cur = analysis.lufs(r.master[:, int(tm.sec(p.loop["start"]) * sr):int(tm.sec(p.loop["end"]) * sr)], sr)
+        else:
+            cur = analysis.lufs(r.master[:, :music_n], sr)
+        gain = 10 ** (max(-30.0, min(30.0, target_lufs - cur)) / 20) if cur > -100 else 1.0
+        ranged = start is not None or end is not None or section
+        s, e = _span(p, start, end, section, through=True) if ranged else (0.0, None)
+        e = song_end if e is None else e
+        a, b = int(tm.sec(s) * sr), min(r.master.shape[1], int(tm.sec(e) * sr))
+        if tgt.lower() in ("mix", "master"):
+            audio, _gr = engine.limiter(r.master[:, :music_n] * gain, sr, float(p.master.get("ceiling_db", -1.0)))
+            audio = audio[:, a:b]
+            notes = listening.sounding_notes(p, p.tracks, s)
+            stems = listening.scope_stems(p, r.post, a, min(b, music_n), s)
+            label = "mix"
+        else:
+            want = tgt.lower().removesuffix(" (bus)")
+            t = next((t for t in p.tracks if t.id == tgt or t.name.lower() == want), None)
+            if t is None:
+                raise KeyError(f"no track or bus named {tgt!r}: one of {', '.join(t.name for t in p.tracks)}, "
+                               f"'mix' or an audio file")
+            strips = [r.post[x.id] for x in (t, *engine.outputs_of(p, t)) if x.id in r.post]
+            sig = sum(strips[1:], strips[0]) if strips else None  # a split kit is all its pieces
+            if sig is None or float(np.abs(sig).max(initial=0)) < 1e-6:
+                raise ValueError(f"'{t.name}' makes no sound in this render (muted, empty or silent)")
+            audio = sig[:, a:b] * gain
+            notes, drums = listening.scope_part(p, t, s)
+            part = True
+            label = t.name + (" (bus)" if t.kind == "bus" else "")
+        off = s
+
+        def where(sec: float) -> str:  # noqa: F811 - names a moment of the slice as a bar of the song
+            return f"bar {int(tm.beat(sec + tm.sec(off)) // bpb) + 1}"
+        marks = []
+        step = 4 if (e - s) / bpb <= 64 else 8
+        first = int(s // bpb)
+        for bar in range(first, math.ceil(e / bpb), step):
+            ts = tm.sec(bar * bpb) - tm.sec(s)
+            if ts >= 0:
+                marks.append((ts, str(bar + 1)))
+    if audio.shape[1] < int(0.5 * sr):
+        raise ValueError("less than half a second of audio to measure: widen the range")
+    rep, curves = sc.measure(audio, sr, where, notes, drums, part, stems)
+    rep = {"target": label, **rep}
+    if images:
+        out = (p.path if p is not None else config.HOME) / "renders"  # never beside the user's own recording
+        out.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "mix"
+        rep["png"] = sc.scope_png(audio, sr, rep, curves, out / f"scope_{safe}.png", label, marks)
+    rep["seconds"] = round(time.time() - t0, 1)
+    return rep
+
+
 def _version(p: Project, which) -> Project:
     """Another version of a song to hold `p` against: a revision number of p, "session", a take, a song or folder."""
     m = re.fullmatch(r"(?:rev(?:ision)?\s*)?(\d+)", str(which).strip().lower())

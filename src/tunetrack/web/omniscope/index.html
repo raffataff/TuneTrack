@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OmniScope- Audio Analyzer</title>
+    <link rel="icon" type="image/x-icon" href="favicon.ico">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="app">
+        <header>
+            <div class="toolbar-row">
+                <h1>OmniScope</h1>
+                
+                <div class="control-group">
+                    <input type="file" id="audioFile" accept="audio/*" />
+                    <label for="audioFile" class="file-label icon-btn" title="Load Audio">📂</label>
+                    <button id="liveInput" class="icon-btn" title="Live System/Mic Input">📡</button>
+                    
+                    <button id="playPause" disabled class="icon-btn" title="Play/Pause">
+                        <span class="play-icon">▶</span>
+                        <span class="pause-icon">⏸</span>
+                    </button>
+                    
+                    <input type="range" id="seekBar" value="0" min="0" step="0.01" disabled title="Seek">
+                    
+                    <div class="time-display">
+                        <span id="songName" class="song-name"></span>
+                        <span id="currentTime">0:00</span>
+                        <span class="separator">/</span>
+                        <span id="duration">0:00</span>
+                    </div>
+                    
+                    <select id="playbackRate" title="Playback Rate">
+                        <option value="0.5">0.5x</option>
+                        <option value="1" selected>1.0x</option>
+                        <option value="1.5">1.5x</option>
+                    </select>
+                </div>
+
+                <div class="separator-v"></div>
+
+                <div class="control-group">
+                    <select id="visualMode" title="Visual Mode">
+                        <option value="spectrum">Spectrum</option>
+                        <option value="loudness">Loudness</option>
+                        <option value="stereo">Stereo</option>
+                        <option value="goniometer">Goniometer</option>
+                        <option value="waveform">Waveform</option>
+                        <option value="spectrogram">Spectrogram</option>
+                    </select>
+
+                  <select id="spectrumSlope" title="Spectrum Slope">
+    <option value="0" selected>Raw</option>
+    <option value="3">3dB/Oct (SPAN)</option>
+    <option value="4.5">4.5dB (Fab)</option>
+</select>
+                    
+                    <select id="fftSize" title="FFT Size">
+                        <option value="2048">2k</option>
+                        <option value="4096">4k</option>
+                        <option value="8192" selected>8k</option>
+                        <option value="16384">16k</option>
+                    </select>
+                    
+                    <select id="spectrumStyle" title="Spectrum Style">
+                        <option value="bars" selected>Bars</option>
+                        <option value="line">Line</option>
+                        <option value="filled">Fill</option>
+                        <option value="dots">Dots</option>
+                        <option value="midside">Mid / Side</option>
+                    </select>
+                    
+                    <div id="goniometerControls" class="control-group" style="display: none; border: none; background: transparent;">
+    
+    <!-- IMPORTANT: Check this line below. Remove style="display:none" if present -->
+    <select id="goniometerMode" title="Goniometer Mode">
+        <option value="line" selected>Line</option>
+        <option value="dot">Dot</option>
+    </select>
+
+    <button id="goniAutoGain" class="icon-btn" title="Auto Gain" style="width:auto; padding:0 6px;">AGC OFF</button>
+    <button id="goniTrails" class="icon-btn" title="Toggle Trails" style="width:auto; padding:0 6px;">TRAILS ON</button>
+    <div class="slider-control" style="padding: 0 4px;">
+        <label style="min-width: 35px;">Fade</label>
+        <input type="range" id="goniTrailLength" min="5" max="95" value="70" step="1" style="width: 60px;">
+    </div>
+</div>
+
+                <div class="separator-v"></div>
+                
+                <div class="control-group">
+                    <button id="toggleIsolation" class="isolation-toggle">ISO OFF</button>
+                </div>
+
+                <div class="spacer"></div>
+
+                <div class="control-group">
+                    <button id="resetView" title="Reset View">View</button>
+                    <button id="clearPeaks">Clear</button>
+                    <button id="screenshot" class="icon-btn" title="Screenshot">📷</button>
+                    <button id="fullscreen" class="icon-btn" title="Fullscreen">⛶</button>
+                </div>
+            </div>
+            
+            <div class="toolbar-row" style="border-top: 1px solid #1a1a1a; padding-top: 4px; margin-top: 2px;">
+    <!-- Isolation Sliders (Conditional) -->
+    <div class="isolation-group">
+        <div class="slider-control isolation-control" style="display: none;">
+            <label>Low</label>
+            <input type="range" id="lowCutoff" min="5" max="24000" value="5" step="10">
+            <span id="lowCutoffValue" class="value-display">5Hz</span>
+        </div>
+        <div class="slider-control isolation-control" style="display: none;">
+            <label>High</label>
+            <input type="range" id="highCutoff" min="5" max="24000" value="24000" step="10">
+            <span id="highCutoffValue" class="value-display">24k</span>
+        </div>
+    </div>
+
+    <!-- Thresholds (Spectrum Controls) -->
+    <div id="spectrumControls" class="control-group" style="border: none; background: transparent;">
+        <div class="slider-control">
+            <label>Bass</label>
+            <input type="range" id="thresholdBass" min="-60" max="0" value="-27.0" step="0.2">
+            <span id="thresholdBassValue" class="value-display">-27.0 dB</span>
+        </div>
+        <div class="slider-control">
+            <label>Mid</label>
+            <input type="range" id="thresholdMid" min="-60" max="0" value="-29.0" step="0.2">
+            <span id="thresholdMidValue" class="value-display">-29.0 dB</span>
+        </div>
+        <div class="slider-control">
+            <label>Treble</label>
+            <input type="range" id="thresholdHigh" min="-60" max="0" value="-48.0" step="0.2">
+            <span id="thresholdHighValue" class="value-display">-48.0 dB</span>
+        </div>
+        <div class="separator-v"></div>
+        <div id="smoothingControl" class="slider-control">
+    <label>Smooth</label>
+    <input type="range" id="smoothing" min="0" max="100" value="70" step="5">
+    <span id="smoothingValue" class="value-display">70%</span>
+</div>
+    </div>
+
+    <!-- NEW: Spectrogram Controls (Added Here) -->
+    <div id="spectrogramControls" class="control-group" style="display: none; border: none; background: transparent;">
+        <div class="slider-control">
+            <label>Min dB</label>
+            <input type="range" id="specMin" min="-120" max="-30" value="-100" step="5">
+            <span id="specMinValue" class="value-display">-100</span>
+        </div>
+        <div class="slider-control">
+            <label>Max dB</label>
+            <input type="range" id="specMax" min="-30" max="0" value="-5" step="1">
+            <span id="specMaxValue" class="value-display">-5</span>
+        </div>
+    </div>
+
+    <!-- Color Pickers for each mode -->
+    <div id="colorControls" class="control-group" style="display: none; border: none; background: transparent; flex-wrap: wrap;">
+        <button id="resetColors" title="Reset Colors">↺</button>
+        <div class="separator-v"></div>
+        <!-- Spectrum Colors -->
+        <div id="spectrumColors" class="control-group" style="display: none; border: none; background: transparent;">
+            <div class="color-control">
+                <label>Low</label>
+                <input type="color" id="colorSpecLow" value="#0000ff"> <!-- Blue -->
+            </div>
+            <div class="color-control">
+                <label>Mid</label>
+                <input type="color" id="colorSpecMid" value="#00ff00"> <!-- Green -->
+            </div>
+            <div class="color-control">
+                <label>High</label>
+                <input type="color" id="colorSpecHigh" value="#ff0000"> <!-- Red -->
+            </div>
+            
+            <div class="separator-v"></div>
+            
+            <div class="color-control">
+                <label>Bass</label>
+                <input type="color" id="colorThreshBass" value="#00ff88">
+            </div>
+            <div class="color-control">
+                <label>Mid</label>
+                <input type="color" id="colorThreshMid" value="#00aaff">
+            </div>
+            <div class="color-control">
+                <label>Treb</label>
+                <input type="color" id="colorThreshHigh" value="#ff00aa">
+            </div>
+            <div class="separator-v"></div>
+            <div class="color-control">
+                <label>Mid Ch</label>
+                <input type="color" id="colorSpecMidChan" value="#00ff88">
+            </div>
+            <div class="color-control">
+                <label>Side Ch</label>
+                <input type="color" id="colorSpecSideChan" value="#ffaa00">
+            </div>
+        </div>
+
+        <!-- Loudness Colors -->
+        <div class="color-control loudness-colors" style="display: none;">
+            <label>Momentary</label>
+            <input type="color" id="colorMomentary" value="#00aaff">
+        </div>
+        <div class="color-control loudness-colors" style="display: none;">
+            <label>Short-term</label>
+            <input type="color" id="colorShortTerm" value="#00ff88">
+        </div>
+        <div class="color-control loudness-colors" style="display: none;">
+            <label>Integrated</label>
+            <input type="color" id="colorIntegrated" value="#ffffff">
+        </div>
+        <div class="color-control loudness-colors" style="display: none;">
+            <label>Target</label>
+            <input type="color" id="colorTarget" value="#ff0055">
+        </div>
+
+        <!-- Stereo Colors -->
+        <div class="color-control stereo-colors" style="display: none;">
+            <label>Balance</label>
+            <input type="color" id="colorBalance" value="#00aaff">
+        </div>
+        <div class="color-control stereo-colors" style="display: none;">
+            <label>Corr Good</label>
+            <input type="color" id="colorCorrGood" value="#00ff88">
+        </div>
+        <div class="color-control stereo-colors" style="display: none;">
+            <label>Corr Warn</label>
+            <input type="color" id="colorCorrWarn" value="#ffaa00">
+        </div>
+        <div class="color-control stereo-colors" style="display: none;">
+            <label>Corr Bad</label>
+            <input type="color" id="colorCorrBad" value="#ff3333">
+        </div>
+
+        <!-- Goniometer Colors -->
+        <div class="color-control goniometer-colors" style="display: none;">
+            <label>Trace</label>
+            <input type="color" id="colorGoniTrace" value="#00ff88">
+        </div>
+        <div class="color-control goniometer-colors" style="display: none;">
+            <label>Trail</label>
+            <input type="color" id="colorGoniTrail" value="#004422">
+        </div>
+
+        <!-- Waveform Colors -->
+        <div class="color-control waveform-colors" style="display: none;">
+            <label>Left</label>
+            <input type="color" id="colorWaveLeft" value="#00aaff">
+        </div>
+        <div class="color-control waveform-colors" style="display: none;">
+            <label>Right</label>
+            <input type="color" id="colorWaveRight" value="#ff00aa">
+        </div>
+        <div class="color-control waveform-colors" style="display: none;">
+            <label>Diff</label>
+            <input type="color" id="colorWaveDiff" value="#00ff88">
+        </div>
+
+        <!-- Spectrogram Colors -->
+        <div class="color-control spectrogram-colors" style="display: none;">
+            <label>Low</label>
+            <input type="color" id="colorSpecgramLow" value="#000080">
+        </div>
+        <div class="color-control spectrogram-colors" style="display: none;">
+            <label>Mid</label>
+            <input type="color" id="colorSpecgramMid" value="#00ffff">
+        </div>
+        <div class="color-control spectrogram-colors" style="display: none;">
+            <label>High</label>
+            <input type="color" id="colorSpecgramHigh" value="#ff0000">
+        </div>
+    </div>
+</div>
+
+            <div id="info" class="collapsible-panel">
+                <div class="info-header">
+                    <span>Analysis Info</span>
+                    <span class="toggle-icon">▼</span>
+                </div>
+                <div class="info-content"></div>
+            </div>
+        </header>
+        
+        <div id="canvasContainer">
+            <canvas id="visualizer"></canvas>
+            <div id="fpsDisplay" class="fps-display">60 FPS</div>
+        </div>
+        
+        <div class="metrics">
+            <div class="metric">
+                <label>Peak L</label>
+                <div class="meter" id="peakL"><div class="peak-hold" id="peakHoldL"></div></div>
+                <span id="peakLValue">-∞</span>
+            </div>
+            <div class="metric">
+                <label>Peak R</label>
+                <div class="meter" id="peakR"><div class="peak-hold" id="peakHoldR"></div></div>
+                <span id="peakRValue">-∞</span>
+            </div>
+            <div class="metric">
+    <label>Loudness Momentary</label> <!-- Changed from RMS L -->
+    <div class="meter" id="rmsL"></div>
+    <span id="rmsLValue">-∞</span>
+</div>
+<div class="metric">
+    <label>Loudness Short-Term</label> <!-- Changed from RMS R -->
+    <div class="meter" id="rmsR"></div>
+    <span id="rmsRValue">-∞</span>
+</div>
+
+     <div class="metric">
+    <label>Dynamics (PSR)</label>
+    <!-- Added position: relative to parent so the absolute marker works -->
+    <div class="meter" style="background: #222; position: relative;">
+        <div id="psrBar" style="height: 100%; width: 50%; background: #00ff88; transition: width 0.1s linear, background 0.2s;"></div>
+        
+        <!-- NEW: The Floating Average Marker -->
+        <div id="psrAvgMarker" style="position: absolute; top: 0; bottom: 0; width: 2px; background: #ffffff; z-index: 10; left: 0%; box-shadow: 0 0 2px 0 rgba(0,0,0,1);"></div>
+    </div>
+    <span id="psrValue">0.0 LU</span>
+</div>   
+            <div class="metric">
+    <label>Correlation</label>
+    <div class="correlation-meter">
+        <div class="correlation-bar" id="correlation"></div>
+    </div>
+    <div class="correlation-markers">
+        <span>-1</span><span>0</span><span>+1</span>
+    </div>
+    <span id="correlationValue">0.00</span>
+</div>
+            <div class="metric">
+                <label>Width</label>
+                <div class="width-meter" id="widthMeter"></div>
+                <span id="widthValue">0%</span>
+            </div>
+            <div class="metric">
+                <label>Balance</label>
+                <div class="balance-display">
+                    <div class="balance-bar"><div class="balance-segment" id="balanceLow"></div></div>
+                    <div class="balance-bar"><div class="balance-segment" id="balanceMid"></div></div>
+                    <div class="balance-bar"><div class="balance-segment" id="balanceHigh"></div></div>
+                </div>
+              <div class="metric">
+    <label>Cumulative Raw Avg</label>
+    <!-- Visual Bar Representation -->
+    <div class="balance-display" style="margin-bottom: 4px;">
+        <div id="ratioBarLow" style="height: 100%; background: #00ff88; width: 33%; transition: width 0.2s;"></div>
+        <div id="ratioBarMid" style="height: 100%; background: #00aaff; width: 33%; transition: width 0.2s;"></div>
+        <div id="ratioBarHigh" style="height: 100%; background: #ff00aa; width: 34%; transition: width 0.2s;"></div>
+    </div>
+    <!-- Text Representation -->
+    <div style="display: flex; justify-content: space-between; font-size: 9px; color: #888;">
+        <span id="ratioTextLow" style="color: #00ff88">L: 33%</span>
+        <span id="ratioTextMid" style="color: #00aaff">M: 33%</span>
+        <span id="ratioTextHigh" style="color: #ff00aa">H: 33%</span>
+    </div>
+</div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="splash">
+        <img src="logo-full.png" alt="OmniScope Logo">
+    </div>
+
+    <script>
+        window.addEventListener('load', () => {
+            const splash = document.getElementById('splash');
+            const app = document.getElementById('app');
+            splash.classList.add('fade-in');
+            setTimeout(() => {
+                splash.classList.remove('fade-in');
+                splash.classList.add('fade-out');
+                setTimeout(() => {
+                    splash.style.display = 'none';
+                    app.style.display = 'flex';
+                    app.classList.add('fade-in');
+                }, 1000);
+            }, 2000);
+        });
+    </script>
+
+    <script type="module" src="audio-analyzer.js"></script>
+</body>
+</html>

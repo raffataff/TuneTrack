@@ -1361,6 +1361,10 @@ in numpy. New use `chords`; the beats also give the tempo, beats a bar and secti
 is there, so installing it measures again. Tried and left out: splitting stems first (no gain for chords), bass, melody
 and note transcription (scored poorly), a penalty for changing chord (no gain).
 
+**Scope (built 2026-11-24, ported 2026-12-26).** `scope.py` measures what the owner's OmniScope app shows, offline: `scope()` for
+agents (HEAR seats), its warnings in `listen()`, and the app itself in `web/omniscope/`, opened from the report's Files card
+(`web/omniscope-link.js`). A split kit is measured as all its pieces; in the mix each resonance names a piece, not the kit bus.
+
 **Studio room polish (2026-12-25).**
 
 - **Rack faces** (`rack.css`): one grid for every unit; the faces close up by the rack's own width (`rkM`, `rkS` on
