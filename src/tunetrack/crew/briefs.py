@@ -116,6 +116,8 @@ way - not when every number is tidy. Work in passes:
 - Two passes, three at most: each render() report starts with the pass you are on (mix_pass). Batch your fixes
   between renders instead of rendering after every change. Then hand the take in, and put what is still off in the
   summary with the bars and tracks, so the Producer decides whether it is worth another round.
+- Before you EQ a part, scope(target="<track>"): cut the resonances and bumps it names, at its Hz, not guessed
+  ones. scope() on the mix shows squash (PSR), mono safety and lopsided bands. It renders nothing new.
 - Band percentages, LUFS and correlation are evidence, not targets. Do not re-render to move a figure by a point or
   two, and do not undo a change that sounded right because a number moved the wrong way.
 """

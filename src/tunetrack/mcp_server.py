@@ -39,6 +39,8 @@ Workflow:
 7. listen() - your ears: measures the rendered audio per section (level, brightness, who leads), which parts are
    buried or fight for one band, and probe-renders each instrument to catch silent/out-of-range pitches, transposed
    patches, slow attacks and drum notes that don't sound like their names. Fix what it flags and listen again.
+   scope(target="mix" | track | file) - mixing meters: PSR (squash), stereo/mono safety per band, spectrum tilt and
+   bumps, exact resonance frequencies. Run it on a track before EQing it.
 
 Music to picture: picture(file=<video>) reads a video (cuts, loud production sound), picture_frames(at="cuts")
 shows every shot, hits(add=[...]) marks the moments the music must catch, tempo_fit() finds the tempo that puts them
@@ -753,6 +755,23 @@ def listen(reference: str | None = None, probe: bool = True, section_bars: int |
     start/end ("13:1", "25:1") or a marker section: sections, bar_lufs and masking for those bars only. To look
     closely at a few bars, pass the range with section_bars=1 instead of asking for a block per bar of the song."""
     return api.listen(project, reference, probe, section_bars, tracks, start, end, section)
+
+
+@tool
+def scope(target: str = "mix", start: Any = None, end: Any = None, section: str | None = None,
+          images: bool = True, project: str | None = None) -> dict:
+    """Mixing meters (the user's OmniScope analyser, measured on the render). target: "mix" (as delivered:
+    normalised and limited), a track or bus name (its sound in the mix), or an audio file (a reference, a stem).
+    loudness: integrated, momentary/short-term max, loudness range, true peak, PLR, PSR (peak over short-term
+    loudness: below ~7 LU the mix is squashed; psr_min_at says where). stereo: correlation (1 mono, <0 out of phase,
+    its lowest moment), width % (side over mid), mono_loss_db (0 mono, -3 uncorrelated, lower cancels), and per
+    octave band balance_db (+ = left), width, mono loss. spectrum: tilt_db_oct (pink -3; finished mixes -4 to -5.5)
+    and third-octave bumps/dips against it. resonances: narrow peaks that stand out in many frames (Hz, note,
+    dB, % of the audio, on the mix the track carrying it); "music" marks one that comes and goes with that part's
+    notes (a harmonic or the instrument's own partial), not a fault. Use it on a track before EQing it:
+    cut the resonances it names, not guessed ones. start/end or section: those bars only.
+    images=True also writes one PNG (loudness over time, spectrum mid/side, goniometer): open it to see the mix."""
+    return api.scope(project, target, start, end, section, images and not _launched())
 
 
 @tool

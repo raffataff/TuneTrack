@@ -14,7 +14,7 @@ FORM, BRIEF, NOTES, SOUND, MIX, MASTER, TRACKS = "form", "brief", "notes", "soun
 # MCP tool groups (names as registered in mcp_server.py).
 READ = {"status", "project_info", "project_list", "notes_read", "score", "analyze", "theory", "knowledge", "plugins_list",
         "patches_list", "synths_list", "sfz_list", "sfz_info", "plugin_params"}
-HEAR = {"render", "listen", "audition"}
+HEAR = {"render", "listen", "scope", "audition"}
 WRITE = {"write", "add_notes", "chords", "pattern", "drums", "cc", "notes_edit", "clip_edit", "arrange", "midi_import"}
 SHAPE = {"project_set", "markers", "harmony"}
 # The picture: PICTURE reads it and decides (Spotting); LOOK is for a seat that only needs to see it.
