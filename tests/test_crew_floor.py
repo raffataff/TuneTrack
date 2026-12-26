@@ -64,6 +64,8 @@ PRODUCER = """
     if "Plan the session" in prompt:
         tool("task_add"); studio.task_add("composer", "Write the hook", "Piano, bar 1", scope={"tracks": ["Piano"]})
         tool("task_update"); studio.task_update(task, state="done", result="One task: the hook.")
+    elif "Final listen" in prompt:
+        tool("task_update"); studio.task_update(task, state="done", result="Heard it: done.")
     else:
         take = re.search(r"take (tk\\d+)", prompt).group(1)
         tool("take_accept"); res = takes.take_accept(take)
@@ -345,7 +347,7 @@ def test_briefs_give_each_seat_its_own_playbook():
     comp, mix, prod = briefs.system("composer", True), briefs.system("mix", True), briefs.system("producer", False)
     assert "take_submit(summary)" in comp and "Chord track first" in comp and "Notation for write()" in comp
     assert "eq:nova" in mix and "Notation for write()" not in mix and "Chord track first" not in mix
-    assert "three at most" in mix and "three at most" not in comp  # Mix's stopping rule
+    assert "more on a big cast" in mix and "three at most" not in comp  # Mix's stopping rule
     assert "You run the session" in prod and "live for everyone" in prod and "take_submit(" not in prod
     assert "no brass" in briefs.system("arranger", True, "no brass")
     assert "change nothing" in briefs.system("review", False)
@@ -366,7 +368,7 @@ def test_a_seats_craft_text_names_only_tools_that_seat_has():
     # characters; it was 15,500 when craft was cut from skill/SKILL.md, and the Composer's 14,700. Raised from
     # 13,000 (2026-11-18) for sizing the cue: length, cast, the arrangement map
     sizes = {s: len(briefs.system(s, s != "producer")) for s in roles.ORDER}
-    assert max(sizes.values()) < 14000 and sizes["composer"] < 7000, sizes
+    assert max(sizes.values()) < 18000 and sizes["composer"] < 7000, sizes
 
 # ---- loose ends: takes that never reach the session, and questions that cost a run each -------------------------------
 
@@ -625,12 +627,28 @@ def test_take_cleanup_deletes_only_takes_that_are_over(song):
     assert takes.take_cleanup(older_than_days=1)["would_delete"] == []  # they ended a moment ago
     done = takes.take_cleanup(dry_run=False)
     assert [g["take"] for g in done["deleted"]] == ids[:2]
-    assert [t["id"] for t in studio.take_index(Path(song))] == ids[2:]
-    assert (76, 0.0) in piano(song)  # what was accepted is in the session, not in the folder that went
+    for i in ids[:2]:  # only the record is left: who, what state, when (the crew review reads it)
+        assert [f.name for f in (Path(song) / "takes" / i).iterdir()] == ["take.json"]
+    assert [t["id"] for t in studio.take_index(Path(song))] == ids  # the record is still indexed
+    assert takes.take_cleanup(dry_run=False)["deleted"] == []  # cleaning twice finds nothing
+    with pytest.raises(ValueError, match="cleaned up"):
+        takes.take_diff(ids[0])
+    assert (76, 0.0) in piano(song)  # what was accepted is in the session, not in the files that went
     assert takes.take_new("Next", None, "composer", use=False)["take"] == "tk5"  # ids are not reused
     studio.seat_join("producer")
     with pytest.raises(PermissionError):
         takes.take_cleanup(dry_run=False)
+
+
+def test_ending_a_take_cleans_the_old_finished_ones(song, monkeypatch):
+    studio.seat_assign("composer", "human")
+    old, new = (takes.take_new(n, None, "composer", use=False)["take"] for n in ("Old", "New"))
+    takes.take_discard(old)
+    assert (Path(song) / "takes" / old / "project.json").exists()  # ended a moment ago: kept
+    monkeypatch.setattr(takes, "AUTO_CLEAN_DAYS", 0.0)
+    takes.take_discard(new)  # ending the next take cleans both
+    for i in (old, new):
+        assert [f.name for f in (Path(song) / "takes" / i).iterdir()] == ["take.json"]
 
 
 def test_an_export_says_which_takes_it_does_not_contain(song):
@@ -792,7 +810,10 @@ def test_a_take_the_user_decided_first_does_not_start_the_producer(song, tmp_pat
     assert studio.task_list("producer")["tasks"][0]["state"] == "queued"
     takes.take_accept(tk)  # the user accepts it on the seat's TAKES tab before the Producer is started
     out = f.run(poll=0.05)
-    assert out["launches"] == 0 and out["tasks"] == [] and (69, 8.0) in piano(song)
+    # no audition: the Producer is started only for its final listen on what the user accepted (The Drive fixes B6)
+    titles = [t["title"] for t in studio.read(song)["tasks"] if t["seat"] == "producer"]
+    assert out["launches"] == 1 and out["tasks"] == [] and (69, 8.0) in piano(song)
+    assert titles[-1] == "Final listen" and not any(t.startswith("Audition") and t != titles[0] for t in titles[1:])
 
 
 def test_messages_in_a_task_message_are_read_once(song, tmp_path):
@@ -841,7 +862,7 @@ def test_seats_that_add_tasks_are_shown_the_open_work(song, tmp_path):
 
 AUDITIONER = """
     take = re.search(r"handed in (tk\\d+)", prompt)
-    say(type="usage", input_tokens=900, output_tokens=100, cost_usd=0.02)
+    say(type="usage", input_tokens=900, output_tokens=100, cost_usd=0.02, billing="api")
     if take:
         tool("take_accept"); takes.take_accept(take.group(1))
     tool("status")
@@ -910,3 +931,14 @@ def test_a_runs_usage_is_kept_on_its_end_event_and_in_the_scorecard(song, tmp_pa
     [row] = [r for r in scorecard.crew_scorecard()["rows"] if r["seat"] == "producer"]
     assert (row["runner"], row["model"], row["tokens"], row["metered"], row["priced"]) == ("script", main, 1000, 1, 1)
     assert row["usd_per_take"] == 0.02 and row["tokens_per_take"] == 1000  # one finished task, no takes of its own
+
+
+def test_a_finished_crew_asks_you_to_export(song, tmp_path, monkeypatch):
+    monkeypatch.setattr(floor, "ASK_EXPORT", True)
+    seat("producer", agent(tmp_path, "producer", PRODUCER))
+    seat("composer", agent(tmp_path, "composer", COMPOSER))
+    floor.kickoff("A hopeful night-drive theme")
+    out = floor.Floor(song).run(poll=0.05)
+    items = studio.attention_list()["needs_you"]
+    assert out["tasks"] == [] and [a["stage"] for a in items] == ["export"]
+    assert items[0]["title"].startswith("The song is finished")

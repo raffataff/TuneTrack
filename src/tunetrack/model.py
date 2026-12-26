@@ -75,6 +75,8 @@ class Clip:
     fade_out: float = 0.0
     bpm: float | None = None  # the tempo the audio was played at: set = it follows the project's tempo, pitch kept
     pitch: float = 0.0  # transpose in semitones (length kept)
+    # hit (warp) markers: [[file second, beat in the clip], ...], the audio stretched between them (warp.py)
+    warp: list[list[float]] = field(default_factory=list)
 
     @property
     def end(self) -> float:
@@ -107,6 +109,8 @@ class Clip:
                 d["bpm"] = _r(self.bpm)
             if self.pitch:
                 d["pitch"] = _r(self.pitch)
+            if self.warp:
+                d["warp"] = [[_r(s), _r(b)] for s, b in self.warp]
         return d
 
     @classmethod
@@ -123,6 +127,7 @@ class Clip:
         c.fade_out = float(d.get("fade_out", 0))
         c.bpm = float(d["bpm"]) if d.get("bpm") else None
         c.pitch = float(d.get("pitch", 0))
+        c.warp = [[float(s), float(b)] for s, b in d.get("warp") or []]
         return c
 
 
@@ -133,12 +138,16 @@ class Device:
     type: "vst3"    name = plugin name from the registry, optional patch = saved state from the library
           "synth"   name = built-in synth preset (see synths.py)
           "sfz"     name = path to an .sfz file (native sampler)
-          "builtin" name = built-in effect (eq, compressor, reverb, delay, chorus, saturator, width, filter, gain)
+          "kit"     name = a drum kit (drumbook.py), params = the pieces swapped and turned (drumkits.py)
+          "drum"    name = one drum sound, played over the keyboard
+          "builtin" name = built-in effect (eq, compressor, reverb ... in synths.py; sweep, orbit, throat ... in inserts.py)
     params: name -> value. For vst3, values are normalised 0..1 or a display string ("-12 dB") matched to the plugin.
     sidechain: id of the (non-bus) track whose pre-fader audio feeds this effect's sidechain input (effects only).
     engine: for builtin eq only - what it runs on ("builtin", "ssl", "nova"; see eqmap.py). None = the project's.
     automation: param name -> [[beat, value], ...], straight lines between points. Values as in params (a vst3
         parameter takes 0..1 or the text it shows). An automated parameter ignores its entry in params.
+    state: for vst3, the plugin's own saved state for this device (a file under the session folder, relative to
+        it): what was set in its window. It loads in place of the patch's state; params still apply on top.
     """
     type: str
     name: str
@@ -148,6 +157,7 @@ class Device:
     sidechain: str | None = None
     engine: str | None = None
     automation: dict[str, list[list]] = field(default_factory=dict)
+    state: str | None = None
 
     def to_json(self) -> dict:
         d: dict = {"type": self.type, "name": self.name}
@@ -161,6 +171,8 @@ class Device:
             d["sidechain"] = self.sidechain
         if self.engine:
             d["engine"] = self.engine
+        if self.state:
+            d["state"] = self.state
         if self.automation:
             d["automation"] = {k: [[_r(b), v if isinstance(v, str) else _r(v)] for b, v in sorted(pts, key=lambda q: q[0])]
                                for k, pts in self.automation.items() if pts}
@@ -172,11 +184,18 @@ class Device:
             return None
         return cls(type=d["type"], name=d["name"], patch=d.get("patch"), params=dict(d.get("params", {})),
                    bypass=bool(d.get("bypass", False)), sidechain=d.get("sidechain") or None,
-                   engine=d.get("engine") or None,
+                   engine=d.get("engine") or None, state=d.get("state") or None,
                    automation={str(k): [[float(b), v if isinstance(v, str) else float(v)] for b, v in pts]
                                for k, pts in (d.get("automation") or {}).items()})
 
+    @property
+    def is_drum_kit(self) -> bool:
+        """A built-in kit (a sampled or MODO one says so in its patch)."""
+        return self.type == "kit" or (self.type == "synth" and self.name == "drums")
+
     def label(self) -> str:
+        if self.type == "kit":
+            return f"kit:{self.params.get('title') or self.name}"
         if self.type == "sfz":
             return f"sfz:{Path(self.name).stem}"
         if self.engine:
@@ -188,7 +207,7 @@ class Device:
 class Track:
     id: str
     name: str
-    kind: str = "midi"  # midi | audio | bus
+    kind: str = "midi"  # midi | audio | bus | output
     instrument: Device | None = None
     clips: list[Clip] = field(default_factory=list)
     fx: list[Device] = field(default_factory=list)
@@ -197,12 +216,17 @@ class Track:
     mute: bool = False
     solo: bool = False
     output: str = "master"  # "master" or a bus track id
-    sends: list[dict] = field(default_factory=list)  # {"to": bus_id, "db": -12}
+    sends: list[dict] = field(default_factory=list)  # {"to": bus_id, "db": -12 [, "pre": True]} (pre: before the fader)
+    solo_safe: bool = False  # keeps playing while other tracks are soloed
+    group: str | None = None  # the console's fader group, "A".."H": level, mute and solo move together there
     automation: dict[str, list[list[float]]] = field(default_factory=dict)  # "volume_db"/"pan": [[beat, value]]
     layer: str | None = None  # adaptive-music layer tag for layered stem exports
     role: str | None = None  # instrument family for range checks, e.g. "violin", "cello", "bass"
     color: str | None = None
     input: list[int] | None = None  # audio: the interface inputs it records, from 1 ([1] mono, [1, 2] a stereo pair)
+    # output: the track whose instrument feeds it, which of its outputs (1 = Out 3-4) and what plays there:
+    # {"track": id, "bus": 1, "group": "Kick"} (a drum kit split into its pieces: modo.SPLIT_GROUPS, drumkits.GROUPS)
+    feed: dict | None = None
 
     def to_json(self) -> dict:
         d: dict = {"id": self.id, "name": self.name, "kind": self.kind}
@@ -210,7 +234,7 @@ class Track:
             d["instrument"] = self.instrument.to_json()
         d["volume_db"] = _r(self.volume_db)
         d["pan"] = _r(self.pan)
-        for k in ("mute", "solo"):
+        for k in ("mute", "solo", "solo_safe"):
             if getattr(self, k):
                 d[k] = True
         if self.output != "master":
@@ -221,7 +245,7 @@ class Track:
             d["fx"] = [f.to_json() for f in self.fx]
         if self.automation:
             d["automation"] = {k: [[_r(b), _r(v)] for b, v in sorted(pts)] for k, pts in self.automation.items()}
-        for k in ("layer", "role", "color", "input"):
+        for k in ("layer", "role", "color", "input", "feed", "group"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
         d["clips"] = [c.to_json() for c in sorted(self.clips, key=lambda c: c.start)]
@@ -235,10 +259,12 @@ class Track:
                    fx=[Device.from_json(f) for f in d.get("fx", [])],
                    volume_db=float(d.get("volume_db", 0)), pan=float(d.get("pan", 0)),
                    mute=bool(d.get("mute", False)), solo=bool(d.get("solo", False)),
+                   solo_safe=bool(d.get("solo_safe", False)), group=d.get("group") or None,
                    output=d.get("output", "master"), sends=list(d.get("sends", [])),
                    automation={k: [list(p) for p in v] for k, v in d.get("automation", {}).items()},
                    layer=d.get("layer"), role=d.get("role"), color=d.get("color"),
-                   input=[int(c) for c in d["input"]] if d.get("input") else None)
+                   input=[int(c) for c in d["input"]] if d.get("input") else None,
+                   feed=dict(d["feed"]) if d.get("feed") else None)
 
     @property
     def end(self) -> float:
@@ -270,6 +296,15 @@ class TempoMap:
         return self.bpms[max(0, bisect.bisect_right(self.beats, beat) - 1)]
 
 
+TAIL = 30.0  # default longest one-shot tail in seconds (engine cuts it 1 s after the sound has died away)
+
+
+def _tail(v) -> float:
+    """A saved tail. 4.0 was the old fixed default that cut long reverbs: saved projects carry it, so it is read as
+    the new default; any other value was set on purpose and is kept."""
+    return TAIL if v is None or float(v) == 4.0 else float(v)
+
+
 @dataclass
 class Project:
     name: str
@@ -285,7 +320,7 @@ class Project:
     chord_track: list[dict] = field(default_factory=list)
     loop: dict | None = None  # {"start": beat, "end": beat}
     length: float | None = None  # explicit song end in beats
-    tail: float = 4.0  # seconds rendered past the end for release/reverb tails
+    tail: float = TAIL  # the longest a one-shot rings past the end; the render stops once it is silent
     tempo_changes: list[list[float]] = field(default_factory=list)
     eq_engine: str = "builtin"  # what builtin:eq inserts run on: builtin | ssl | nova (see eqmap.py)
     # the video the music is written to (picture.py): {"file", "start": song seconds of its first frame, "duration",
@@ -293,6 +328,9 @@ class Project:
     picture: dict | None = None
     # hit points: moments of the picture the music should mark. {"t": picture seconds, "name" [, "soft": True]}
     hits: list[dict] = field(default_factory=list)
+    punch: dict | None = None  # auto-punch range for recording: {"start": beat, "end": beat}
+    # the console's stored mixes (mixdesk.py): {"A".."H": {"name", "tracks": {id: strip}, "master": {...}}}
+    scenes: dict[str, dict] = field(default_factory=dict)
     next_id: int = 1
     rev: int = 0  # bumped on every save; lets editors detect that someone else changed the project
     path: Path | None = None  # project folder (not serialised)
@@ -317,7 +355,13 @@ class Project:
             raise ValueError(f"Can't parse position {value!r}; use beats (e.g. 16) or 'bar:beat' (e.g. '5:1')")
         bar = float(m.group(1))
         beat = float(m.group(2)) if m.group(2) else 1.0
-        return (bar - 1) * self.beats_per_bar + (beat - 1)
+        bpb = self.beats_per_bar
+        # "1:5" in 6/8 used to land on 2:2 without a word. A beat on the next bar line is a rounding of it: allowed.
+        if m.group(2) and (beat < 1 or beat > bpb + 1 + 1e-3):
+            last = f"{bpb + 0.5:g}" if bpb % 1 == 0 else f"{bpb + 1 - 0.25:g}"
+            raise ValueError(f"{value!r}: {self.time_sig[0]}/{self.time_sig[1]} has {bpb:g} beats per bar "
+                             f"(quarter notes): {int(bar)}:1-{int(bar)}:{last}")
+        return (bar - 1) * bpb + (beat - 1)
 
     def dur(self, value) -> float:
         """Parse a length: number = beats; "2 bars"/"2b" = bars."""
@@ -390,6 +434,8 @@ class Project:
             **({"eq_engine": self.eq_engine} if self.eq_engine != "builtin" else {}),
             **({"picture": self.picture} if self.picture else {}),
             **({"hits": sorted(self.hits, key=lambda h: h["t"])} if self.hits else {}),
+            **({"punch": self.punch} if self.punch else {}),
+            **({"scenes": self.scenes} if self.scenes else {}),
             "next_id": self.next_id, "rev": self.rev,
             "tracks": [t.to_json() for t in self.tracks],
         }
@@ -402,9 +448,10 @@ class Project:
                 tracks=[Track.from_json(t) for t in d.get("tracks", [])],
                 markers=list(d.get("markers", [])), chord_track=[dict(e) for e in d.get("chord_track") or []],
                 loop=d.get("loop"), length=d.get("length"),
-                tail=float(d.get("tail", 4.0)), tempo_changes=list(d.get("tempo_changes", [])),
+                tail=_tail(d.get("tail")), tempo_changes=list(d.get("tempo_changes", [])),
                 eq_engine=d.get("eq_engine") or "builtin",
                 picture=dict(d["picture"]) if d.get("picture") else None, hits=[dict(h) for h in d.get("hits") or []],
+                punch=dict(d["punch"]) if d.get("punch") else None, scenes=dict(d.get("scenes") or {}),
                 next_id=int(d.get("next_id", 1)), rev=int(d.get("rev", 0)), path=path)
         m = dict(d.get("master", {}))
         p.master = {"volume_db": 0.0, "target_lufs": -16.0, "ceiling_db": -1.0, **m,

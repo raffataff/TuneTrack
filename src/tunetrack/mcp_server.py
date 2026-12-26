@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import os
+import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from . import api, roles, studio, takes
 from . import knowledge as _knowledge
@@ -16,13 +20,15 @@ from . import knowledge as _knowledge
 INSTRUCTIONS = """TuneTrack is a multitrack music workstation for game soundtracks, driven by tools.
 
 Workflow:
-1. status() - see instruments: VST3 plugins, saved patches (plugin + sound), built-in synths, SFZ libraries.
+1. status() - see instruments: VST3 plugins, saved patches (plugin + sound), built-in synths, drum kits, SFZ libraries.
 2. project_new(name, tempo, key, time_sig, brief={genre, mood, use, references, length, size}) - plan form first (sections,
    bars, loop region, where the hook lands) and record it with markers(). Then put the harmony on the chord track:
    harmony("i VI III VII", section="A") per section (roman numerals in the key, or symbols "Am7 F/A G").
 3. track_add(name, instrument=..., role=...) per part. instrument: "patch:<id>" (real VST3 sound - preferred for
    acoustic/orchestral), "sfz:<path>", "synth:<preset>" (built-in Faust synths; great for electronic/chiptune),
-   "vst3:<plugin>" (only if it makes sound without a patch, e.g. MODO DRUM). Add buses (kind="bus") for shared
+   "kit:<name>" (53 built-in drum kits by genre, any piece swappable: drum_kits()), "drum:<sound>" (one drum over the keys: 808 bass),
+   "vst3:<plugin>" (only if it makes sound without a patch, e.g. MODO DRUM). Drum kits come split: notes on
+   the kit track, mixing on "<kit> Kick/Snare/Hat/Toms/Cymbals/Perc" (plus Clap for kit:, OH and Room for MODO). Add buses (kind="bus") for shared
    reverb and route with sends.
 4. Write music: write() with TTN notation for melodies/counterlines, chords() for voice-led harmony, pattern()
    for arps/basslines/ostinatos, drums() for grooves, cc() for dynamics swells (CC1/CC11 on orchestral patches).
@@ -41,10 +47,14 @@ Workflow:
    patches, slow attacks and drum notes that don't sound like their names. Fix what it flags and listen again.
    scope(target="mix" | track | file) - mixing meters: PSR (squash), stereo/mono safety per band, spectrum tilt and
    bumps, exact resonance frequencies. Run it on a track before EQing it.
+   compare(before) - what changed against an earlier version, for "darker", "softer", "same tune".
+   hear(question) (when a listening model is set up) answers what measuring cannot: brief fit, generic risk, A/B.
 
 Music to picture: picture(file=<video>) reads a video (cuts, loud production sound), picture_frames(at="cuts")
 shows every shot, hits(add=[...]) marks the moments the music must catch, tempo_fit() finds the tempo that puts them
 on beats (do it before writing notes), render(out="cue.mp4") exports the video with the music on it.
+
+Reference tracks: reference(file=<recording>, use=["mix", "form", "groove", "key"]) when the user names one.
 
 TTN notation: D4:q!mf F4 A4:h | (D3 A3 F4):w | r:h C5:e. B4:s ...  durations w h q e s t (dotted '.', triplet '3',
 beats '1.5'), sticky; velocity !p..!ff or !0-127; ' staccato, > accent, ~ tie, | bar check, @beat reposition.
@@ -116,12 +126,53 @@ mcp = MCPServer("tunetrack", instructions=_instructions(), version="0.1.0")
 TOOLS: list[str] = []
 
 
-def tool(fn):
+# "", "none" mean something to these (loop off, a sidechain disconnected, length auto): passed as written
+_EMPTY_MEANS = {"loop", "sidechain", "length", "replace", "result", "detail", "reason", "summary", "note", "text"}
+
+
+def _unquote(v):
+    """'"Pads"' -> 'Pads': agents sometimes quote a string argument twice (75 of 114 tool errors in The Drive)."""
+    if isinstance(v, str) and len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    if isinstance(v, list):
+        return [_unquote(x) for x in v]
+    return v
+
+
+def _tidy_args(fn, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """String arguments as meant: one pair of surrounding quotes stripped, and "none"/"null" (or "" where "" means
+    nothing) passed for an optional argument read as no value."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return args, kwargs
+    names = list(params)
+    bound = {**{names[i]: a for i, a in enumerate(args) if i < len(names)}, **kwargs}
+    out = {}
+    for k, v in bound.items():
+        v = _unquote(v)
+        p = params.get(k)
+        if (isinstance(v, str) and p is not None and p.default is None
+                and k not in _EMPTY_MEANS and v.strip().lower() in ("none", "null", "")):
+            v = None
+        out[k] = v
+    return (), out
+
+
+# Looking tools that use a working file or folder with one fixed name. A client may run looking tools side by side
+# (Claude Code does) and the SDK answers each call in a thread: every plugin_params call got the last one's answer.
+_ONE_AT_A_TIME = {"picture_frames", "plugin_params", "audition", "analyze", "listen"}
+_working_files = threading.Lock()
+
+
+def tool(fn, looks: bool = False):
     """Register a tool whose failures reach the model with their real message (the SDK hides other exceptions).
-    What is registered answers in compact JSON (_wire); the name in this module still returns the dict."""
+    What is registered answers in compact JSON (_wire); the name in this module still returns the dict.
+    looks: see look()."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:
+            args, kwargs = _tidy_args(fn, args, kwargs)
             return fn(*args, **kwargs)
         except ToolError:
             raise
@@ -130,12 +181,22 @@ def tool(fn):
 
     @functools.wraps(fn)
     def wire(*args, **kwargs):
-        return _wire(wrapper(*args, **kwargs))
+        with _working_files if fn.__name__ in _ONE_AT_A_TIME else nullcontext():
+            return _wire(wrapper(*args, **kwargs))
 
     TOOLS.append(fn.__name__)
-    mcp.tool()(wire)
+    mcp.tool(annotations=ToolAnnotations(read_only_hint=True) if looks else None)(wire)
     _trim_schema(fn.__name__)
     return wrapper
+
+
+def look(fn):
+    """Register a tool that only looks. Clients are told so (readOnlyHint) and may call it without asking the user, so
+    it has to hold for every argument: no project, take, board, library or setting changes, nothing opens or plays,
+    nothing costs money. Working files TuneTrack makes again by itself (render cache, piano-roll picture, audition
+    phrases) don't count. Plain @tool for one that reads or changes depending on its arguments (harmony, markers,
+    lessons, cue_catalog), and for inbox(), which marks messages as read."""
+    return tool(fn, looks=True)
 
 
 def _wire(result):
@@ -171,7 +232,7 @@ def _clean(d: dict) -> dict:
 
 # ---- project -------------------------------------------------------------------------------------------------
 
-@tool
+@look
 def status() -> dict:
     """Library overview (VST3 instruments/effects, patches, built-in synths/effects, SFZ count) + current project.
     One call is enough for a session: it does not change while you work."""
@@ -202,9 +263,11 @@ def project_new(name: str, tempo: float = 120, key: str = "C major", time_sig: s
                 brief: dict | None = None, folder: str | None = None, overwrite: bool = False,
                 eq_engine: str | None = None) -> dict:
     """Create a project and make it current. brief: free-form intent, e.g. {"genre": "orchestral fantasy",
-    "mood": "hopeful, nostalgic", "use": "main menu loop", "game": "...", "length": "2:30", "size": "full"}
-    (length: how long the cue runs, seconds or m:ss; size: small, medium or full, how big the cast is - both
-    starting points the form and track list are planned from). folder defaults to TuneTrack/projects.
+    "mood": "hopeful, nostalgic", "use": "main menu", "form": "loop", "game": "...", "length": "2:30",
+    "size": "full"} (form: "loop" or a full track that plays once with an ending; length: seconds, m:ss or
+    "about 4 minutes"; size: small, medium, full or symphonic, how big the cast is - starting points the form and
+    track list are planned from, never caps; style, style2: the main and second genre style sheet, else the genre's
+    words pick them). Any genre is fine. folder defaults to one in the user's songs folder.
     eq_engine: what builtin:eq inserts run on - "builtin", "ssl" (SSL Native Channel Strip 2) or "nova" (TDR Nova);
     default from the library config (builtin unless set)."""
     return api.project_new(name, folder, tempo, key, time_sig, brief, overwrite, eq_engine)
@@ -212,17 +275,17 @@ def project_new(name: str, tempo: float = 120, key: str = "C major", time_sig: s
 
 @tool
 def project_open(path: str) -> dict:
-    """Open a project folder (or name under TuneTrack/projects) and make it current."""
+    """Open a project folder (or the name of one in the user's songs folder) and make it current."""
     return api.project_open(path)
 
 
-@tool
+@look
 def project_list() -> dict:
     """Current, recent and known projects."""
     return api.project_list()
 
 
-@tool
+@look
 def project_info(project: str | None = None, clips: bool = True) -> dict:
     """Project summary: tempo, key, loop, markers, master, tracks (instrument, mix, fx, clips)."""
     return api.project_info(project, clips)
@@ -236,7 +299,8 @@ def project_set(name: str | None = None, tempo: float | None = None, key: str | 
                 tempo_changes: list | None = None, eq_engine: str | None = None, project: str | None = None) -> dict:
     """Change project settings. loop: "1:1-17:1" (bar:beat range) or "off". length: end position "33:1",
     a length "32 bars", or "auto". tail: the most seconds a one-shot render may run past the end while releases and
-    reverb die away; it stops sooner once they are silent (to hold silence after the end, extend length instead).
+    reverb die away (default 30); it stops 1 s after everything is 80 dB under the peak and fades (to hold silence after the end, extend length instead).
+    Recordings to borrow from: reference().
     target_lufs: loudness the render is normalised to (default -16; -14..-18 typical for game music). ceiling_db: true-peak-ish limiter ceiling. tempo_changes: [["17:1", 90], ...].
     eq_engine: what every builtin:eq insert runs on, same settings - "builtin", "ssl" (SSL Native Channel Strip 2:
     console colour) or "nova" (TDR Nova: clean, wide ranges). Inserts added as "eq:ssl"/"eq:nova" keep theirs."""
@@ -266,6 +330,22 @@ def picture(file: str | None = None, start: float | None = None, clear: bool = F
 
 
 @tool
+def reference(file: str | None = None, use: Any = None, note: str | None = None, remove: str | None = None,
+              project: str | None = None) -> dict:
+    """Recordings the user wants the piece to take something from (any genre, several at once). file: a path to add
+    one (copied into the session), or the number or name of one that is here, to change it. use: what to borrow, any
+    of "mix" (every listen() compares with it), "form" (sections: start, length, level under the loudest, attacks a
+    second, brightness), "groove" (tempo; `also` = other readings of the same pulse), "key" (likeliest first; a key
+    and its relative are hard to tell apart), "chords" (by section, one a bar; ? = doubtful). note: what the user likes in it. remove: number or name. No arguments:
+    all of them, measured. These are estimates: check `sure`. No melody, bass or instruments are read."""
+    out = api.reference(file, use, note, remove, project)
+    for r in out["references"]:  # what is borrowed; the rest is for the Brief tab
+        for k in {*api.refs.USES, "curve"} - set(r["use"]):
+            r.pop(k, None)
+    return out
+
+
+@look
 def picture_frames(at: Any = None, start: Any = None, end: Any = None, count: int = 12,
                    project: str | None = None) -> Any:
     """Look at the picture: frames on one image, each labelled with its number, timecode and bar:beat.
@@ -274,8 +354,10 @@ def picture_frames(at: Any = None, start: Any = None, end: Any = None, count: in
     evenly between start and end (picture seconds). At most 24 frames a call."""
     from mcp.server.mcpserver.utilities.types import Image
     rep = api.picture_frames(at, start, end, count, project)
-    file = rep.pop("file") if _launched() else rep["file"]  # a launched agent cannot open a path
-    return (_wire(rep), Image(path=file))
+    sheet = Path(rep["file"]).read_bytes()  # now: the next call writes its frames to the same file
+    if _launched():
+        rep.pop("file")  # a launched agent cannot open a path
+    return (_wire(rep), Image(data=sheet, format="jpeg"))
 
 
 @tool
@@ -335,27 +417,33 @@ def redo(project: str | None = None) -> dict:
 @tool
 def track_add(name: str, instrument: Any = None, kind: str = "midi", volume_db: float = 0.0, pan: float = 0.0,
               role: str | None = None, layer: str | None = None, output: str = "master", fx: list | None = None,
-              project: str | None = None) -> dict:
-    """Add a track. kind: midi | audio | bus. instrument (midi): "patch:<id>", "synth:<preset>", "sfz:<path>",
+              split: bool = True, project: str | None = None) -> dict:
+    """Add a track. kind: midi | audio | bus. instrument (midi): "patch:<id>", "synth:<preset>", "kit:<drum kit>", "sfz:<path>",
     "vst3:<plugin>" or {"type","name","patch","params"}. role: instrument family used for range checks
     (violin, cello, horn, bass, pad, drums ...). layer: adaptive-music layer name for render(layers=True).
-    fx: ["builtin:eq", "eq:ssl", "vst3:TDR Nova", "patch:<fx patch id>"]. output: "master" or a bus track."""
-    return api.track_add(name, instrument, kind, project, volume_db, pan, role, layer, output, None, fx)
+    fx: ["builtin:eq", "eq:ssl", "vst3:TDR Nova", "patch:<fx patch id>"]. output: "master" or a bus track.
+    pan: -1 (left) .. 1 (right).
+    A drum kit (kit: or MODO DRUM) is split unless split=False: output tracks "<name> Kick", Snare, Hat, Toms,
+    Cymbals, Perc, plus Clap (kit:) or OH, Room (MODO), each with its own fader, inserts and sends, into a bus "<name> Bus". Write the notes
+    on the kit track; mix on the output tracks."""
+    return api.track_add(name, instrument, kind, project, volume_db, pan, role, layer, output, None, fx, split)
 
 
 @tool
 def track_update(track: str, name: str | None = None, instrument: Any = None, instrument_params: dict | None = None,
                  volume_db: float | None = None, pan: float | None = None, mute: bool | None = None,
                  solo: bool | None = None, output: str | None = None, sends: list[dict] | None = None,
-                 role: str | None = None, layer: str | None = None, input: Any = None,
+                 role: str | None = None, layer: str | None = None, input: Any = None, split: bool | None = None,
                  project: str | None = None) -> dict:
-    """Change a track. sends: [{"to": "Reverb", "db": -10}] (replaces sends). instrument_params merge into the
+    """Change a track. sends: [{"to": "Reverb", "db": -10}] (replaces sends; "pre": true sends from before the
+    fader). instrument_params merge into the
     instrument (built-in synth params like {"cutoff": 900, "release": 1.2}, or VST3 params by name). Effects are
     not set here: fx_add, then fx_update. input (audio tracks): the interface input it records, from 1
-    ([1, 2] = a stereo pair, 0 = none). On a track with volume_db or pan automation, a new value moves the whole
-    curve by the change."""
+    ([1, 2] = a stereo pair, 0 = none). pan: -1 (left) .. 1 (right). On a track with volume_db or pan automation, a
+    new value moves the whole curve by the change. split (drum kit tracks): True puts each piece on an output
+    track of its own, False removes them (the whole kit on the kit track again)."""
     return api.track_update(track, project, name, instrument, volume_db, pan, mute, solo, output, sends, role,
-                            layer, None, instrument_params, input)
+                            layer, None, instrument_params, input, split)
 
 
 @tool
@@ -374,14 +462,17 @@ def track_duplicate(track: str, new_name: str | None = None, with_clips: bool = 
 def fx_add(track: str, device: Any, index: int | None = None, sidechain: str | None = None,
            project: str | None = None) -> dict:
     """Insert an effect on a track, bus, or "master". device: "builtin:<eq|compressor|reverb|delay|chorus|
-    saturator|width|filter|bitcrush|gain>", "vst3:<plugin>", "patch:<id>" or {"type","name","params"}.
+    saturator|width|filter|bitcrush|gain|input|gate|limiter>", "vst3:<plugin>", "patch:<id>" or
+    {"type","name","params"}. Beat-locked and physical ones (synths_list has their settings): sweep riser penrose |
+    orbit strange euclid glitch spiral | throat origami shock prism matter imprint | tarab fractal amber. builtin:input is the channel's input stage (trim, phase, hpf, lpf): place it at index 0.
     EQ: builtin:eq runs on the project's eq_engine; "eq:ssl", "eq:nova" or "eq:builtin" (or {"type": "eq",
     "engine": "ssl", "params": {...}}) choose for this insert. Same params on every engine (hpf, low_freq/low_gain,
     mid_freq/mid_gain/mid_q, high_freq/high_gain, lpf); values a plugin can't reach are clamped and listed in "notes".
     sidechain: a MIDI/audio track whose own sound (pre-fader, ignoring its mute/solo) drives the effect's detector,
-    e.g. a compressor on the bass keyed by "Kick" for ducking/pumping. Works with builtin:compressor and VST3s with a
+    e.g. a compressor on the bass keyed by "Kick" for ducking/pumping. Works with builtin:compressor, gate, imprint (the key speaks through this track) and VST3s with a
     sidechain input (SSL Bus Compressor 2, Channel Strip 2, G3, LMC+); their external sidechain switch is turned on
-    for you (see "notes"). A muted ghost-kick track makes a clean key."""
+    for you (see "notes"). A muted ghost-kick track makes a clean key. Built-in units: reverb decay s, predelay ms;
+    delay time beats; mix 0..1."""
     return api.fx_add(track, device, project, index, sidechain)
 
 
@@ -390,8 +481,38 @@ def fx_update(track: str, index: int, params: dict | None = None, bypass: bool |
               replace: Any = None, sidechain: str | None = None, project: str | None = None) -> dict:
     """Change an effect's params (built-in: names from synths_list; VST3: param name -> 0..1 or display text like
     "-6 dB"), bypass it, replace the device, or set its sidechain key (a track name; "" disconnects it and turns
-    the plugin's external sidechain switch off)."""
+    the plugin's external sidechain switch off). Built-in units: reverb decay s, predelay ms; delay time beats; mix 0..1."""
     return api.fx_update(track, index, project, params, bypass, replace, sidechain)
+
+
+@tool
+def fx_move(track: str, index: int, to_index: int | None = None, to_track: str | None = None, copy: bool = False,
+            project: str | None = None) -> dict:
+    """Change the order of a chain, or move an effect to another track, bus or "master", keeping its settings,
+    state, automation and sidechain key. The signal runs from place 0 up. to_index: where it ends up (None = last).
+    copy=True leaves the original in place."""
+    return api.fx_move(track, index, to_index, to_track, copy, project)
+
+
+@tool
+def mix_scene(op: str = "list", slot: str | None = None, name: str | None = None, what: list[str] | None = None,
+              project: str | None = None) -> dict:
+    """Stored mixes, slots "A".."H", kept with the project. op: save | recall | name | delete | list. A scene holds
+    every strip's level, pan, mute, solo, inserts, sends and routing and the master's; not notes, instruments or
+    fader automation. what (recall): only some of levels, pans, mutes, inserts, sends, routing, master. Save one
+    before trying another direction; undo takes a recall back."""
+    return api.mix_scene(op, slot, name, what, project)
+
+
+@tool
+def balance(levels: dict | None = None, rest: str = "roles", start: Any = None, end: Any = None,
+            section: str | None = None, apply: bool = True, project: str | None = None) -> dict:
+    """A rough mix in one call, before EQ and space: measures each part where it plays and sets its fader.
+    levels: {"Bass": -5, "Bell": "far"}: dB against the lead (0), or front (0), near (-3), mid (-6), behind (-9),
+    far (-14); tracks, a whole kit by its track, one piece ("Drums Snare") or a bus. rest: "roles" gives every other
+    part the usual place for its role, "keep" leaves them alone. start/end/section: measure there. Volume automation
+    keeps its shape. The old mix is stored first (old_mix says how to go back). apply=False: only report."""
+    return api.balance(levels, rest, start, end, section, apply, project)
 
 
 @tool
@@ -468,18 +589,19 @@ def drums(track: str, grid: dict, at: Any = 0, bars: int = 1, steps_per_beat: in
 @tool
 def cc(track: str, controller: Any, start: Any, end: Any = None, from_value: float | None = None,
        to_value: float | None = None, points: list | None = None, shape: str = "linear",
-       resolution: float = 0.25, mode: str = "replace", project: str | None = None) -> dict:
+       resolution: float | None = None, mode: str = "replace", project: str | None = None) -> dict:
     """MIDI CC / pitch-bend curves: controller 1 (mod wheel = dynamics on most orchestral libraries), 11
-    (expression), 64 (sustain), "bend" (-1..1). Ramp from_value->to_value between start and end with shape
+    (expression), 64 (sustain), "bend" (-1..1; built-in synths move two semitones each way). Ramp from_value->to_value between start and end with shape
     linear|exp|log|swell, or explicit points [["1:1", 40], ["3:1", 100]]."""
     return api.cc(track, controller, start, end, from_value, to_value, points, shape, resolution, project, mode)
 
 
-@tool
+@look
 def notes_read(track: str | None = None, start: Any = None, end: Any = None, format: str = "ttn",
                exact: bool = False, project: str | None = None) -> dict:
     """Read notes back as TTN per clip (format="ttn") or as [name, bar:beat, dur, vel] lists (format="list").
-    TTN snaps humanized timing to a 1/24-beat grid and velocity to steps of 4 unless exact=True."""
+    TTN snaps humanized timing to a 1/24-beat grid and velocity to steps of 4 unless exact=True. end "24" includes
+    bar 24; "24:1" stops before it."""
     return api.notes_read(track, start, end, project, format, exact)
 
 
@@ -504,13 +626,20 @@ def notes_edit(track: str, op: str, start: Any = None, end: Any = None, low: Any
 
 
 @tool
-def clip_edit(clip: str, op: str, to: Any = None, track: str | None = None, times: int = 1, length: Any = None,
+def clip_edit(clip: Any, op: str, to: Any = None, track: str | None = None, times: int = 1, length: Any = None,
               at: Any = None, name: str | None = None, bpm: float | None = None, pitch: float | None = None,
-              project: str | None = None) -> dict:
-    """Clip ops: move(to[, track]) copy(to[, track]) duplicate(times) resize(length) split(at) delete
-    rename(name) mute unmute stretch(bpm, pitch) - audio: bpm = its own tempo, follows the song's (0 = off);
-    pitch = semitones."""
-    return api.clip_edit(clip, op, project, to, track, times, length, at, name, bpm, pitch)
+              project: str | None = None, grid: Any = None, fade: Any = None, gain_db: Any = None) -> dict:
+    """clip: id or list of ids (one undo). Ops: move/copy(to, track) duplicate(times)
+    resize(length) split(at) trim(at = new left edge) glue(list, or one clip + the next) delete rename(name)
+    mute unmute quantize(grid; MIDI notes to the song grid; audio: hits to the grid, stretched, no cuts)
+    unwarp (audio back to how it was played) slice (cut at hits) fade(fade = [in, out]
+    seconds, null keeps one) gain(gain_db) stretch(bpm, pitch) -
+    audio: bpm = its own tempo, follows the song's (0 = off); pitch = semitones."""
+    fi, fo = (list(fade) + [None, None])[:2] if isinstance(fade, (list, tuple)) else (fade, None)
+    more = dict(grid=grid, fade_in=fi, fade_out=fo, gain_db=gain_db, markers=[] if op == "unwarp" else None)
+    op = {"quantize_hits": "quantize", "unwarp": "warp"}.get(op, op)
+    return api.clip_edit(clip, op, project, to, track, times, length, at, name, bpm, pitch,
+                         **{k: v for k, v in more.items() if v is not None})  # unset: api's defaults
 
 
 @tool
@@ -554,7 +683,7 @@ def midi_export(path: str | None = None, project: str | None = None) -> dict:
     return api.midi_export(path, project)
 
 
-@tool
+@look
 def theory(scale: str | None = None, chord: str | None = None, progression: str | None = None,
            key: str | None = None, range: str | None = None, chords_in_key: str | None = None,
            sevenths: bool = False) -> dict:
@@ -563,7 +692,7 @@ def theory(scale: str | None = None, chord: str | None = None, progression: str 
     return api.theory_info(scale, chord, progression, key, range, chords_in_key, sevenths)
 
 
-@tool
+@look
 def knowledge(topic: str | None = None, find: str | None = None, seat: str | None = None) -> dict:
     """Reference notes on theory and craft (cadences, voice leading, modulation, form, textures...), read a piece
     at a time. No arguments: the index. topic="cadences" a note, "cadences#half" one section of it (cheapest);
@@ -581,7 +710,7 @@ def lessons(seat: str | None = None, add: list[str] | None = None, remove: list[
 
 # ---- library -----------------------------------------------------------------------------------------------------
 
-@tool
+@look
 def plugins_list(kind: str | None = None, query: str | None = None) -> dict:
     """Installed VST3 plugins (kind: instrument | effect)."""
     return api.plugins_list(kind, query)
@@ -593,13 +722,13 @@ def plugins_scan(force: bool = False, retry_failed: bool = False) -> dict:
     return api.plugins_scan(force, retry_failed)
 
 
-@tool
+@look
 def plugin_params(device: str, query: str | None = None, limit: int = 120) -> dict:
     """List a VST3 plugin's (or "patch:<id>"'s) parameters with current value and display text."""
     return api.plugin_params(device, query, limit)
 
 
-@tool
+@look
 def patches_list(query: str | None = None, kind: str | None = None, plugin: str | None = None) -> dict:
     """Saved patches (a plugin + a stored sound) searchable by words in id/name/tags/description."""
     return api.patches_list(query, kind, plugin)
@@ -618,14 +747,15 @@ def patch_capture(plugin: str, name: str, tags: list[str] | None = None, descrip
 @tool
 def patch_import(plugin: str, preset_file: str, name: str, tags: list[str] | None = None, description: str = "",
                  role: str | None = None) -> dict:
-    """Create a patch headlessly from a .vstpreset/.fxp file for that plugin."""
+    """Create a patch headlessly from a .vstpreset/.fxp file for that plugin, or a MODO DRUM kit (.mdrp)."""
     return api.patch_import(plugin, preset_file, name, tags, description, role)
 
 
 @tool
 def patch_import_folder(plugin: str, folder: str, tags: list[str] | None = None, role: str | None = None) -> dict:
-    """Create patches headlessly from every .vstpreset/.fxp in a folder (subfolders included; each subfolder name
-    becomes a tag). Returns the imported patch ids and any per-file errors."""
+    """Create patches headlessly from every .vstpreset/.fxp (or MODO DRUM .mdrp kit) in a folder (subfolders
+    included; each subfolder name becomes a tag). Returns the imported patch ids, per-file errors, and MODO kits
+    skipped because their sound pack isn't installed."""
     return api.patch_import_folder(plugin, folder, tags, role)
 
 
@@ -638,25 +768,35 @@ def patch_update(patch_id: str, name: str | None = None, tags: list[str] | None 
     return api.patch_update(patch_id, name, tags, description, role, dynamics_cc, drum_map, range, channel)
 
 
-@tool
+@look
 def synths_list() -> dict:
     """Built-in synth presets and effects with their parameters and defaults."""
     return api.synths_list()
 
 
 @tool
+def drum_kits(kit: str | None = None, piece: str | None = None, track: str | None = None, save: str | None = None,
+              project: str | None = None) -> dict:
+    """Built-in drum kits, by genre (no arguments); kit or track: what each slot plays; piece="kick": its sounds.
+    Play one with instrument="kit:trap". Mix kits on the track with track_update(instrument_params={"snare": "snare-dnb",
+    "hat": "kit:909", "kick.tune": -2, "kick.decay": 0.7, "all.room": 0.2}); "off" silences a slot, "" takes a change back.
+    drum:<sound> plays one sound tuned over the keys (drum:kick-808-trap = 808 bass). track + save="Name" keeps the mix."""
+    return api.drum_kits(kit, piece, track, save, None, project)
+
+
+@look
 def sfz_list(query: str | None = None) -> dict:
     """SFZ instruments found in the sample folders (search by words in the path)."""
     return api.sfz_list(query)
 
 
-@tool
+@look
 def sfz_info(path: str) -> dict:
     """An SFZ instrument's playable range, keyswitches and the CCs it responds to."""
     return api.sfz_info(path)
 
 
-@tool
+@look
 def audition(instrument: str | list[str], phrase: str = "auto") -> dict:
     """Render a short test phrase through an instrument to check it makes sound and how bright it is.
     instrument: one, or a list to compare candidates in one call (up to 12; each answers with its own figures or
@@ -690,8 +830,18 @@ def render(out: str | None = None, format: str = "wav", bits: int = 24, loop: st
     return _mix_pass(rep) if out is None else rep
 
 
-MIX_PASSES = 3  # briefs.MIX: two listening passes, three at most
+MIX_PASSES = 3  # briefs.MIX: two or three listening passes; a big cast gets more (_mix_passes)
 _passes = 0     # working renders by this process; a launched agent's server lives for one run
+
+
+def _mix_passes() -> int:
+    """Listening passes for this session's mix: three, plus one per ten tracks past ten (a 30-track
+    orchestra gets five)."""
+    try:
+        n = len(api.load(None).tracks)
+    except Exception:
+        return MIX_PASSES
+    return MIX_PASSES + max(0, (n - 1) // 10)
 
 
 def _mix_pass(rep: dict) -> dict:
@@ -702,7 +852,7 @@ def _mix_pass(rep: dict) -> dict:
     if not _launched() or studio.me() != "mix" or not isinstance(rep, dict):
         return rep
     _passes += 1
-    n = _passes
+    n, MIX_PASSES = _passes, _mix_passes()
     if n < MIX_PASSES:
         note = (f"Listening pass {n} of {MIX_PASSES}. Fix the two or three things a listener would notice first; "
                 f"leave the rest.")
@@ -716,7 +866,11 @@ def _mix_pass(rep: dict) -> dict:
     return {"mix_pass": note, **rep}
 
 
-@tool
+cue_catalog = tool(api.cue_catalog)
+phrasing_report = look(api.phrasing_report)
+
+
+@look
 def score(start: Any = None, end: Any = None, section: str | None = None, tracks: list[str] | None = None,
           check: bool = True, project: str | None = None) -> dict:
     """Read the music as a score, bar by bar: the chord on each beat (from the chord track; "Dm*" = inferred from
@@ -725,11 +879,12 @@ def score(start: Any = None, end: Any = None, section: str | None = None, tracks
     with the chord on strong beats (not passing/neighbour notes that move on by step), parallel 5ths/8ves between
     bass and lead, voice crossings, parts that don't follow the chord track, leading tones and 7ths that don't
     resolve at V-I, +6/Neapolitan chords that skip V, leaps wider than an octave, a loop closing on V-I. Range: start/end or a marker section
-    (default the whole song, up to 32 bars). tracks: only these parts (drums are left out unless named)."""
+    (default the whole song, up to 32 bars; end "24" includes bar 24). tracks: only these parts (drums are left out
+    unless named)."""
     return api.score(start, end, section, tracks, check, project)
 
 
-@tool
+@look
 def analyze(images: bool = True, start: Any = None, end: Any = None, project: str | None = None) -> dict:
     """Note checks (out-of-key, out-of-range, overlaps, low-register mud) and harmony_warnings (as in score()).
     images=True also writes a piano-roll PNG and a spectrogram PNG of the last render and returns their paths:
@@ -738,7 +893,7 @@ def analyze(images: bool = True, start: Any = None, end: Any = None, project: st
     return api.analyze(project, images and not _launched(), start, end)
 
 
-@tool
+@look
 def listen(reference: str | None = None, probe: bool = True, section_bars: int | None = None,
            tracks: list[str] | None = None, start: Any = None, end: Any = None, section: str | None = None,
            project: str | None = None) -> dict:
@@ -751,13 +906,48 @@ def listen(reference: str | None = None, probe: bool = True, section_bars: int |
     verify: bars where a track has notes but no sound, and a probe render of every pitch each track uses (tracks:
     limit it to these): pitches that are silent or much quieter (out of range), slow attacks, instruments sounding
     transposed, and what each drum note really sounds like (kick/snare/hat/cymbal/click) vs its name.
-    reference: path to a recording to compare loudness, loudness range, crest, band balance, brightness, width.
-    start/end ("13:1", "25:1") or a marker section: sections, bar_lufs and masking for those bars only. To look
+    dynamics: per track as delivered, while it plays: lufs, crest_db (peak over RMS; drums under 8 are squashed),
+    range_lu, and jumps (bars where a part leaps out of its own level). leads: the tracks masking holds on top.
+    reference: a recording (path, or a reference()'s name) to compare the mix with: tone per octave at equal
+    loudness, loudness range, crest, brightness, width (default: every reference used for the mix). With a bar range,
+    against the section of it that is closest in level.
+    start/end ("13:1", "25:1"; end "24" includes bar 24) or a marker section: sections, bar_lufs and masking for
+    those bars only. To look
     closely at a few bars, pass the range with section_bars=1 instead of asking for a block per bar of the song."""
     return api.listen(project, reference, probe, section_bars, tracks, start, end, section)
 
 
+@look
+def compare(before: str | int, start: Any = None, end: Any = None, section: str | None = None,
+            project: str | None = None) -> dict:
+    """What changed against another version, measured on both renders. Run it whenever the ask is relative ("darker",
+    "softer drums, same tune"): listen() finds faults in one mix, not whether it became what was asked.
+    before: a song or folder, a take ("tk2"), "session", or an earlier revision of this one (its number: note
+    project_info's rev before you start).
+    notes: parts rewritten, played differently, identical. mix: length, loudness, brightness, tone per octave,
+    punch, width. parts_db: each part's level against the whole band, + is louder. sections: brightness, and only the
+    parts that moved differently there than in the whole song. edits: every setting changed. "About the same" is a
+    finding: if that is what was meant to change, it did not. start/end or section: the sound of those bars only."""
+    return api.compare(before, start, end, section, project)
+
+
 @tool
+def hear(question: str, start: Any = None, end: Any = None, section: str | None = None,
+         compare: list[str] | None = None, file: str | None = None, votes: int = 1,
+         project: str | None = None) -> dict:
+    """A listening model's ears on the mix, for what measuring cannot settle: does it fit the brief, does it sound
+    generic, does the drop land, which version is better. Ask one pointed question ("Does the B section lift
+    after the A? What holds it back?"). Returns verdict, fits_brief and generic_risk (0-10), problems with times
+    (m:ss from the clip start) and fixes, strongest_moment, answer.
+    start/end or section: those bars only (shorter is cheaper and sharper; up to 3 minutes).
+    compare: takes ("tk2", "session") or audio files, heard as B, C... over the same bars -> winner and why.
+    votes 2-3: ask again and keep what repeats, for a verdict that decides a take.
+    It hears 16 kHz mono: nothing above 8 kHz, no stereo, and its tempo/key/timing claims are guesses - listen()
+    and score() are the facts. Costs money per call: after listen(), not instead of it."""
+    return api.hear(question, start, end, section, compare, file, votes, project)
+
+
+@look
 def scope(target: str = "mix", start: Any = None, end: Any = None, section: str | None = None,
           images: bool = True, project: str | None = None) -> dict:
     """Mixing meters (the user's OmniScope analyser, measured on the render). target: "mix" (as delivered:
@@ -794,7 +984,7 @@ def ui_open(project: str | None = None) -> dict:
 
 # ---- studio: seats, tasks, talkback, Needs You, takes -------------------------------------------------------------
 
-@tool
+@look
 def studio_status(session: str | None = None) -> dict:
     """The studio board: seats and who is in them, open tasks, takes waiting for acceptance, the user's Needs You
     list, and which seat you are. Start here when you join a session from outside. A crew agent the studio
@@ -818,7 +1008,7 @@ def seat_join(seat: str | None = None) -> dict:
 def seat_assign(seat: str, kind: str | None = None, runner: str | None = None, model: str | None = None,
                 effort: str | None = None, label: str | None = None, mode: str | None = None,
                 notes: str | None = None, session: str | None = None, audition_model: str | None = None) -> dict:
-    """Put someone in a seat or change how it works. kind: "agent" (with runner = claude | codex | kilo and a
+    """Put someone in a seat or change how it works. kind: "agent" (with runner = claude | codex | kilo | agy and a
     model), "human" (the user takes it), "external" (an outside app sits in), "none" (empty it).
     mode: "propose" (work in takes) or "direct". notes: standing instructions for whoever sits there.
     audition_model: cheaper model for audition-only runs ("" = off)."""
@@ -869,13 +1059,13 @@ def report_write(title: str, body: str, kind: str = "report", report: str | None
     return studio.report_write(title, body, kind, report, session)
 
 
-@tool
+@look
 def report_list(session: str | None = None) -> dict:
     """The reports filed in this session (id, title, kind, who filed it)."""
     return studio.report_list(session)
 
 
-@tool
+@look
 def report_read(report: str, session: str | None = None) -> dict:
     """One report in full, by id."""
     return studio.report_read(report, session)
@@ -938,7 +1128,7 @@ def take_use(take: str | None = None, session: str | None = None) -> dict:
     return takes.take_use(take, session)
 
 
-@tool
+@look
 def take_diff(take: str | None = None, session: str | None = None) -> dict:
     """What a take changed (default: the one you are working in), anything outside its seat's department, and - if
     the session has moved on since - the conflicts accepting it would hit."""

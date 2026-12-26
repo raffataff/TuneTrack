@@ -58,6 +58,12 @@ core but one, at most 8).
   sees it as one device with the lane's latency. Strips with a sidechain-keyed insert, buses and the master stay in
   the session's graph. Lanes depend only on the transport, so a render is bit for bit the same on any number of
   threads. A strip that gains or loses a keyed insert moves between the two, which reloads its devices.
+- **Multi-out instruments.** A vst3 source with `"outs": true` gets every output bus switched on (asked only for
+  MODO DRUM: touching an instrument's buses crashes HALion Sonic) and stays in the session's graph. A strip of
+  kind `"output"` (`"of"`: that strip's id, `"bus"`: the output bus, 1 = Out 3-4) is built after the others: its
+  head takes those channels, then its own inserts and fader as any strip. The ready probe's meter hears every
+  output. Offline, a split kit's output tracks render in the kit's engine (`Renderer._engine_tracks` adds the kit
+  strip, untapped, when only an output needs rendering); each output is cached as a track of its own.
 - **Automation** (src/Automation.h). A device's `auto` in the spec is `{setting: [[sample, value], ...]}`, straight
   lines between points. A VST3 parameter takes 0..1 or the text it shows (turned into 0..1 once per distinct text on
   load); it is set at the start of every block, by whichever thread computes its graph (a lane's worker, or the audio
@@ -65,7 +71,8 @@ core but one, at most 8).
   not depend on the block size. Either way the value is read at the song time of the audio arriving at the device (the
   block's position less the latency before it, as the fader does). A new lane reloads nothing. A setting that stops
   being automated goes back to its static value, or to the value it had before automation if it has none; each plan
-  carries every such return, so a plan the audio thread never picked up loses nothing. The built-in delay's `delay_sec`
+  carries every such return, so a plan the audio thread never picked up loses nothing. Inserts locked to the song
+  (`inserts.CLOCKED`) get hidden `song_beat` and `song_bps` lanes from `live._clock_lanes`. The built-in delay's `delay_sec`
   lane is written by `live._delay_lane`: its time is in beats, so it steps at each tempo change.
 - **Tempo.** Every plugin's play head is the transport: tempo map, metre, bar position, play state and loop, as of the
   block's start, so tempo-synced plugins follow tempo changes. (SSL X-Delay ignored the host tempo even at a steady

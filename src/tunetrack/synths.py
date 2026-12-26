@@ -4,8 +4,13 @@ Each synth preset = a DSP template + parameter defaults; any parameter can be ov
 """
 from __future__ import annotations
 
+from . import inserts
+
+# bend is the pitch wheel (-1..1 = two semitones each way, as sampled instruments have it), set by the host.
 _HEAD = """import("stdfaust.lib");
-freq = hslider("freq", 440, 20, 20000, 0.01);
+notefreq = hslider("freq", 440, 20, 20000, 0.01);
+bend = hslider("bend", 0, -1, 1, 0.0001);
+freq = notefreq * ba.semi2ratio(2 * bend);
 gain = hslider("gain", 0.5, 0, 1, 0.001);
 gate = button("gate");
 vamp = (1 - velsens) + velsens * gain;
@@ -84,7 +89,7 @@ process = (sig + click) * amp <: *(1 + rot * os.osc(rotrate)), *(1 + rot * os.os
 """,
     # General MIDI mapped drum machine (kick 36, snare 38, clap 39, hats 42/44/46, toms 41-50, crash 49/57, ride 51...).
     "drums": """
-note = int(ba.hz2midikey(freq) + 0.5);
+note = int(ba.hz2midikey(notefreq) + 0.5);
 trig = gate > gate';
 dec(t) = trig : + ~ *(exp(-1.0 / (t * ma.SR))) : min(1);
 isn(n) = note == n;
@@ -172,7 +177,7 @@ SYNTHS = {
     "organ": ("organ", "Drawbar organ with rotary tremolo", dict(d16=0.8, d8=1.0, d5=0.6, d4=0.5, d3=0.2, d2=0.3,
                                                                   clickamt=0.3, rot=0.12, rotrate=6.0, release=0.08,
                                                                   level=0.35, velsens=0.0)),
-    "drums": ("drums", "GM-mapped synth drum machine (808/909-ish)", dict(
+    "drums": ("drums", "the old synth drum machine, kept for songs made with it (new tracks: kit:<name>)", dict(
         kfreq=48, kpitch=110, kdecay=0.45, kclick=0.35, sdecay=0.17, snoise=0.8, hdecay=0.05, level=0.8, velsens=0.7)),
 }
 
@@ -230,6 +235,27 @@ shx(x) = sh(clk, x);
 c = _ <: *(1 - mix), (shx : q : *(mix)) :> _;
 process = c, c;"""),
     "gain": ("Gain trim in dB", dict(gain_db=0), "process = *(ba.db2linear(gain_db)), *(ba.db2linear(gain_db));"),
+    "input": ("Channel input stage: trim dB, polarity (phase 1 = inverted), high-pass and low-pass Hz (12 dB/oct; out "
+              "of circuit at 20 and 20000). The console's INPUT section", dict(trim=0, phase=0, hpf=20, lpf=20000),
+              """hp = _ <: _, fi.highpass(2, max(10, hpf)) : select2(hpf > 20.5);
+lp = _ <: _, fi.lowpass(2, min(lpf, ma.SR * 0.45)) : select2(lpf < 19999);
+chain = *(ba.db2linear(trim) * (1 - 2 * (phase > 0.5))) : hp : lp;
+process = chain, chain;"""),
+    "gate": ("Stereo noise gate (threshold dB, range dB = how far it closes, attack/hold/release s); takes a "
+             "sidechain key like the compressor", dict(threshold=-45, range=60, attack=0.001, hold=0.05, release=0.12),
+             """process(l, r) = l * w, r * w with {
+    g = ef.gate_gain_mono(threshold, attack, hold, release, abs(l) + abs(r));
+    fl = ba.db2linear(0 - range);
+    w = fl + (1 - fl) * g;
+};"""),
+    "limiter": ("Peak limiter with no latency (gain dB pushes into it, ceiling dB, release s)", dict(
+        gain=0, ceiling=-1, release=0.08),
+                """process(l, r) = l * w, r * w with {
+    pre = ba.db2linear(gain);
+    top = max(abs(l), abs(r)) * pre;
+    env = top : max ~ *(ba.tau2pole(release));
+    w = pre * min(1, ba.db2linear(ceiling) / max(env, 0.000001));
+};"""),
 }
 
 
@@ -239,11 +265,69 @@ SIDECHAIN_BODIES = {
     g = co.compression_gain_mono(ratio, threshold, attack, release, abs(kl) + abs(kr));
     w = (1 - mix) + mix * g * ba.db2linear(makeup);
 };""",
+    "gate": """process(l, r, kl, kr) = l * w, r * w with {
+    g = ef.gate_gain_mono(threshold, attack, hold, release, abs(kl) + abs(kr));
+    fl = ba.db2linear(0 - range);
+    w = fl + (1 - fl) * g;
+};""",
 }
+FX.update(inserts.FX)  # the physics and maths ones
+SIDECHAIN_BODIES.update(inserts.SIDECHAIN)
 SIDECHAIN_FX = set(SIDECHAIN_BODIES)
 
 
-def fx_dsp(name: str, overrides: dict | None = None, bpm: float = 120.0, sidechain: bool = False) -> str:
+# Sane ranges for built-in effect settings: (low, high, unit). Checked when a setting is made, so a value meant in
+# other units (reverb decay 6500 meaning ms, delay time 375 meaning ms) is refused there, not heard as a broken mix.
+FX_RANGES = {
+    "reverb": dict(predelay=(0, 500, "ms"), decay=(0.1, 30, "s"), low_decay=(0.1, 30, "s"),
+                   damping=(200, 24000, "Hz"), mix=(0, 1, ""), low_cut=(10, 2000, "Hz")),
+    "delay": dict(time=(0.0625, 8, "beats"), feedback=(0, 0.95, ""), damping=(200, 24000, "Hz"), mix=(0, 1, ""),
+                  spread=(0, 100, "ms")),
+    "compressor": dict(threshold=(-80, 0, "dB"), ratio=(1, 100, ":1"), attack=(0, 1, "s"), release=(0.001, 5, "s"),
+                       makeup=(-24, 36, "dB"), mix=(0, 1, "")),
+    "chorus": dict(rate=(0.01, 20, "Hz"), depth=(0, 30, "ms"), mix=(0, 1, "")),
+    "saturator": dict(drive=(-24, 48, "dB"), output=(-60, 24, "dB"), mix=(0, 1, "")),
+    "width": dict(width=(0, 4, "")),
+    "filter": dict(mode=(0, 1, ""), cutoff=(10, 24000, "Hz"), q=(0.05, 50, "")),
+    "bitcrush": dict(bits=(1, 24, "bits"), rate=(50, 192000, "Hz"), mix=(0, 1, "")),
+    "gain": dict(gain_db=(-96, 36, "dB")),
+    "input": dict(trim=(-60, 36, "dB"), phase=(0, 1, ""), hpf=(10, 2000, "Hz"), lpf=(200, 24000, "Hz")),
+    "gate": dict(threshold=(-96, 0, "dB"), range=(0, 96, "dB"), attack=(0, 1, "s"), hold=(0, 5, "s"),
+                 release=(0.001, 5, "s")),
+    "limiter": dict(gain=(-24, 36, "dB"), ceiling=(-36, 0, "dB"), release=(0.001, 5, "s")),
+    **inserts.RANGES,
+}
+
+
+def check_params(kind: str, name: str, params: dict | None) -> dict:
+    """Built-in synth/effect settings as floats, checked by name (and range, for effects). Raises on a bad one."""
+    if kind == "builtin":
+        if name not in FX:
+            raise KeyError(f"Unknown built-in effect {name!r}. Built-in effects: {', '.join(FX)}")
+        known, ranges, what = FX[name][1], FX_RANGES.get(name, {}), "Effect"
+    else:
+        if name not in SYNTHS:
+            raise KeyError(f"Unknown synth {name!r}. Built-in synths: {', '.join(SYNTHS)}")
+        known, ranges, what = SYNTHS[name][2], {}, "Synth"
+    out = {}
+    for k, v in (params or {}).items():
+        if k not in known:
+            raise KeyError(f"{what} {name!r} has no parameter {k!r}. Parameters: {', '.join(known)}")
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} {k} must be a number, not {v!r}") from None
+        if k in ranges:
+            lo, hi, unit = ranges[k]
+            if not lo <= x <= hi:
+                u = f" {unit}" if unit else ""
+                raise ValueError(f"{name} {k}={x:g} is out of range: {lo:g}-{hi:g}{u}")
+        out[k] = x
+    return out
+
+
+def fx_dsp(name: str, overrides: dict | None = None, bpm: float = 120.0, sidechain: bool = False,
+           song_end: float = 1e6) -> str:
     if name not in FX:
         raise KeyError(f"Unknown built-in effect {name!r}. Built-in effects: {', '.join(FX)}")
     _desc, defaults, body = FX[name]
@@ -259,11 +343,18 @@ def fx_dsp(name: str, overrides: dict | None = None, bpm: float = 120.0, sidecha
     consts = "".join(f"{k} = {float(v)!r};\n" for k, v in params.items())
     if name == "delay":
         consts += f"delay_sec = {params['time'] * 60.0 / bpm!r};\n"
+    if name in inserts.CLOCKED:
+        # what the engine sends (live._clock_lanes): the beat at the start of every 32 samples
+        consts += (f"song_bps = {bpm / 60.0!r};\n"
+                   "song_beat = float(int(((+(1) ~ _) - 1) / 32) * 32) * (song_bps / ma.SR);\n")
+        if "song_end" in inserts.CLOCKED[name]:
+            consts += f"song_end = {float(song_end)!r};\n"
     return 'import("stdfaust.lib");\n' + consts + body
 
 
-def catalog() -> dict:
+def catalog(old: bool = False) -> dict:
+    """old: with the drum machine only older songs have."""
     return {
-        "synths": {k: {"description": d, "params": p} for k, (_t, d, p) in SYNTHS.items()},
+        "synths": {k: {"description": d, "params": p} for k, (_t, d, p) in SYNTHS.items() if old or k != "drums"},
         "effects": {k: {"description": d, "params": p} for k, (d, p, _b) in FX.items()},
     }

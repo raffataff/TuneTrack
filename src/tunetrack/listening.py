@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -178,9 +179,15 @@ def _band_label(bands: list[int]) -> str:
 
 
 def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], frame_bars: np.ndarray,
-            in_song: np.ndarray) -> tuple[dict, list[dict], list[str]]:
-    """Per-track signal-to-rest ratio in its main bands, and pairs of tracks fighting for one octave band."""
-    names = list(spectra)
+            in_song: np.ndarray, groups: set[str] | None = None,
+            family: dict[str, str] | None = None, quiet: set[str] | None = None) -> tuple[dict, list[dict], list[str]]:
+    """Per-track signal-to-rest ratio in its main bands, and pairs of tracks fighting for one octave band.
+    groups: buses that tracks are routed into (their sound is those tracks again: never "the rest" of them).
+    family: name -> kit, for the tracks of one split drum kit (each hears the others as mic bleed, not as rivals:
+    a piece is measured against what is outside its kit, and two pieces of one kit are never a fighting pair).
+    quiet: measured, but never warned about (a kit's FX returns and its support mics: under the rest by design)."""
+    groups, family, quiet = groups or set(), family or {}, quiet or set()
+    names = [n for n in spectra if n not in groups]
     if not names:
         return {}, [], []
     total = sum(spectra[n].oct for n in names)
@@ -209,15 +216,20 @@ def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], fram
         on = own > own.max() * 1e-4  # while it plays (within 40 dB of its own peak)
         if on.sum() < 5:
             continue
-        rest = T[on][:, main].sum(axis=1) - own[on]
+        others = [m for m in names if m != n and not (family.get(n) and family.get(m) == family[n])]
+        if len(others) < len(names) - 1:  # a piece of a split kit: the rest is what is outside the kit
+            rest = sum((spectra[m].oct[live][on][:, main].sum(axis=1) for m in others), np.zeros(int(on.sum())))
+        else:
+            rest = T[on][:, main].sum(axis=1) - own[on]
         smr = float(np.median(10 * np.log10((own[on] + EPS) / (np.maximum(rest, 0) + EPS))))
         smr = max(-60.0, min(60.0, smr))
-        cover = max((m for m in names if m != n), key=lambda m: float(spectra[m].oct[live][on][:, main].sum()),
-                    default=None)
+        cover = max(others, key=lambda m: float(spectra[m].oct[live][on][:, main].sum()), default=None)
         info = {"band": _band_label(main), "vs_rest_db": round(smr, 1)}
         if smr < 0 and cover:
             info["covered_by"] = cover
         tracks[n] = info
+        if n in quiet:
+            continue
         if n in leads and smr < -3:
             warns.append(f"'{n}' (lead) sits {-smr:.0f} dB under the rest of the mix in its main band "
                          f"({info['band']}), mostly under '{cover}': raise it, EQ-dip '{cover}' there, or move one "
@@ -233,6 +245,8 @@ def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], fram
     pairs = []
     for i, a in enumerate(parts):
         for b in parts[i + 1:]:
+            if family.get(a) and family.get(a) == family.get(b):
+                continue
             both = (share[a] >= 0.25) & (share[b] >= 0.25) & significant
             frac = both.mean(axis=0)
             k = int(np.argmax(frac))
@@ -254,7 +268,101 @@ def masking(spectra: dict[str, Spectrum], buses: set[str], leads: set[str], fram
         if pr["share_of_time"] >= 0.35 and (lowband or a in leads or b in leads):
             warns.append(f"'{a}' and '{b}' fight for the {pr['band']} band {pr['share_of_time']:.0%} of the time "
                          f"(bars {pr['bars']}): {pr['hint']}")
-    return tracks, pairs[:8], warns
+    return tracks, pairs[:16], warns
+
+
+# ---- leads --------------------------------------------------------------------------------------------------------
+
+_NOT_LEAD = ("bass", "pad", "chord", "drone", "arp", "ostinato", "perc", "comp", "rhythm")
+
+
+def find_leads(p: Project) -> tuple[set[str], str]:
+    """The tracks the masking check treats as the lead: those named or given a role as one ("named"); otherwise the
+    highest part that plays one line at a time ("inferred"); otherwise none."""
+    named = {t.name for t in p.tracks if any(w in f"{t.name} {t.role or ''}".lower() for w in LEAD_WORDS)}
+    if named:
+        return named, "named"
+    best = None
+    for t in p.tracks:
+        if t.kind != "midi" or t.mute or _is_drum_track(t, None):
+            continue
+        if any(w in f"{t.name} {t.role or ''}".lower() for w in _NOT_LEAD):
+            continue
+        notes = _track_notes(t)[:2000]
+        if len(notes) < 8:
+            continue
+        s = np.array([a for a, _ in notes])
+        e = np.array([a + n.dur for a, n in notes])
+        sounding = ((s[None, :] <= s[:, None] + 1e-6) & (e[None, :] > s[:, None] + 1e-6)).sum(axis=1)
+        if float(sounding.mean()) > 1.3:  # chords: accompaniment, not a line
+            continue
+        key = (float(np.median([n.pitch for _, n in notes])), len(notes))
+        if best is None or key > best[0]:
+            best = (key, t.name)
+    return ({best[1]}, "inferred") if best else (set(), "none")
+
+
+# ---- per-track loudness and dynamics ------------------------------------------------------------------------------
+
+PERCUSSIVE_WORDS = ("drum", "kick", "snare", "hat", "perc", "tom", "cymbal", "clap", "shaker", "taiko", "timpani", "kit")
+SQUASHED_CREST = 8.0  # dB: drums with less than this between peak and RMS have had their hits flattened
+JUMP_LU = 10.0  # a 400 ms window this far over the track's own level around it, and over its usual loud moments
+
+
+def dynamics(sigs: dict[str, np.ndarray], sr: int, percussive: set[str], bar_of) -> tuple[dict, list[str]]:
+    """Per track, while it plays (as delivered): loudness, crest (peak over RMS), loudness range, and the bars where
+    a non-percussive part suddenly jumps out of its own level. bar_of: seconds -> bar numbers (array)."""
+    win, hop = int(0.4 * sr), int(0.1 * sr)
+    out: dict[str, dict] = {}
+    warns: list[str] = []
+    for name, sig in sigs.items():
+        sig = np.atleast_2d(np.asarray(sig, np.float64))
+        n = sig.shape[1]
+        if n < win * 5:
+            continue
+        kw = _k_weight(sig, sr)
+        starts = np.arange(0, n - win + 1, hop)
+        csum_k = np.concatenate([[0.0], np.cumsum((kw ** 2).sum(axis=0))])  # BS.1770 sums the channels' power
+        csum_r = np.concatenate([[0.0], np.cumsum((sig ** 2).mean(axis=0))])
+        ms_k = (csum_k[starts + win] - csum_k[starts]) / win
+        ms_r = (csum_r[starts + win] - csum_r[starts]) / win
+        m = np.where(ms_k > 1e-12, -0.691 + 10 * np.log10(np.maximum(ms_k, 1e-12)), -200.0)
+        active = (m > m.max() - 30) & (m > -70)
+        if active.sum() < 5:
+            continue
+        peak = float(np.abs(sig).max(initial=0))
+        rms = math.sqrt(float(ms_r[active].mean()))
+        info = {"lufs": round(-0.691 + 10 * math.log10(float(ms_k[active].mean())), 1),
+                "crest_db": round(20 * math.log10(max(peak, 1e-10) / max(rms, 1e-10)), 1),
+                "range_lu": round(float(np.percentile(m[active], 95) - np.percentile(m[active], 10)), 1)}
+        if name in percussive:
+            if info["crest_db"] < SQUASHED_CREST:
+                warns.append(f"'{name}' has only {info['crest_db']} dB between its peaks and its body: the hits are "
+                             f"flattened (over-compressed, saturated or limited) - slower attack, lower ratio, or "
+                             f"blend it parallel (mix 0.3-0.5)")
+        elif active.sum() >= 20:
+            vals = np.where(active, m, np.nan)
+            k = 20  # +-2 s around each window
+            padded = np.concatenate([np.full(k, np.nan), vals, np.full(k, np.nan)])
+            with warnings.catch_warnings():  # a window with no active neighbours is all-NaN: no jump there
+                warnings.simplefilter("ignore", RuntimeWarning)
+                local = np.nanmedian(np.lib.stride_tricks.sliding_window_view(padded, 2 * k + 1), axis=1)
+            local = np.where(np.isnan(local), np.inf, local)
+            usual = float(np.percentile(m[active], 90))
+            jump = active & (m - local > JUMP_LU) & (m > usual + 4)
+            # windows overlap: keep each jump's loudest window, so a note just after a bar line is not put in both
+            near = np.lib.stride_tricks.sliding_window_view(np.concatenate([np.full(3, -np.inf), m, np.full(3, -np.inf)]),
+                                                            7).max(axis=1)
+            jump &= m >= near
+            if jump.any():
+                bars = _ranges(bar_of((starts[jump] + win / 2) / sr))
+                over = round(float((m - local)[jump].max()), 0)
+                info["jumps"] = bars[:80]
+                warns.append(f"'{name}' jumps up to {over:.0f} LU over its own level in bars {bars[:80]}: tame those "
+                             f"notes (velocity, volume automation there, or a fast compressor - threshold just above "
+                             f"its usual peaks, ratio 3-4, attack 0.005) unless the accent is meant")
+        out[name] = info
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["lufs"])), warns
 
 
 # ---- probe renders: what each pitch a track uses actually sounds like ---------------------------------------------
@@ -402,25 +510,46 @@ def sounding_notes(p: Project, tracks, start: float = 0.0) -> list[tuple[float, 
     return out
 
 
+def _players(p: Project, t: Track, seen: frozenset = frozenset()) -> list[Track]:
+    """The tracks whose notes are heard on `t`: itself, the kit an output track is a piece of, or what feeds a bus
+    (through its sends and other buses too)."""
+    if t.id in seen:
+        return []
+    seen = seen | {t.id}
+    if t.kind == "output":
+        return [x for x in p.tracks if x.id == (t.feed or {}).get("track")]
+    if t.kind != "bus":
+        return [t]
+    found = {y.id: y for x in p.tracks if x.output == t.id or any(sd.get("to") == t.id for sd in x.sends)
+             for y in _players(p, x, seen)}
+    return list(found.values())
+
+
+def scope_part(p: Project, t: Track, start: float = 0.0) -> tuple[list[tuple[float, float, int]], bool]:
+    """(notes, is drums) of what is heard on one track or bus, for scope to judge its peaks by."""
+    who = _players(p, t)
+    return sounding_notes(p, who, start), bool(who) and all(_is_drum_track(x, None) for x in who)
+
+
 def scope_stems(p: Project, post: dict, a: int, b: int, start: float = 0.0) -> dict:
-    """The mix's tracks for scope: {name: (their audio over samples a:b, their notes, is drums)}. A bus is judged by
-    the notes of the tracks that feed it."""
+    """The mix's tracks for scope: {name: (their audio over samples a:b, their notes, is drums)}. A group bus is left
+    out: it holds all its tracks, so it would take the blame for each of them. A send bus (a reverb) counts."""
     out = {}
     for t in p.tracks:
         sig = post.get(t.id)
         if sig is None or float(np.abs(sig[:, a:b]).max(initial=0)) < 1e-6:
             continue
-        feeds = [t] if t.kind != "bus" else [x for x in p.tracks if x.output == t.id
-                                             or any(sd.get("to") == t.id for sd in x.sends)]
+        if t.kind == "bus" and any(x.output == t.id for x in p.tracks):
+            continue
         name = f"{t.name} (bus)" if t.kind == "bus" else t.name
-        out[name] = (sig[:, a:b], sounding_notes(p, feeds, start), _is_drum_track(t, None))
+        out[name] = (sig[:, a:b], *scope_part(p, t, start))
     return out
 
 
 def _is_drum_track(t: Track, meta: dict | None) -> bool:
     if (t.role or "").lower() in DRUM_ROLES:
         return True
-    if t.instrument is not None and t.instrument.type == "synth" and t.instrument.name == "drums":
+    if t.instrument is not None and t.instrument.is_drum_kit:
         return True
     return bool(meta and (meta.get("drum_map") or {"drums", "kit"} & set(meta.get("tags", []))))
 
@@ -634,16 +763,22 @@ def mix_summary(audio: np.ndarray, sr: int) -> dict:
     from scipy.signal import welch
     f, pw = welch(audio.mean(axis=0), sr, nperseg=8192)
     rep["brightness_hz"] = int((f * pw).sum() / max(pw.sum(), EPS))
+    # level per octave against the loudness, so two recordings compare as if played equally loud
+    rep["tone_db"] = {n: round(max(-90.0, _db(float(pw[(f >= lo) & (f < min(hi, 20000))].sum()) * float(f[1]))
+                                   - rep["lufs"]), 1) for n, (lo, hi) in zip(OCT_LABEL, OCTAVES)}
     return {k: rep.get(k) for k in ("duration_s", "lufs", "loudness_range_lu", "true_peak_dbtp", "crest_db",
-                                    "brightness_hz", "stereo_correlation", "bands_pct")}
+                                    "brightness_hz", "stereo_correlation", "tone_db")}
 
 
-def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
+def compare_reference(ours: dict, ref: dict, target: float, whole: bool = True) -> list[str]:
+    """What a listener would hear between two mix_summary()s, in sentences. whole=False: a stretch against a section
+    of the reference, so the loudness of the piece and how far it moves are left out."""
     d = []
-    if ref["lufs"] > -100 and abs(ref["lufs"] - target) > 2:
-        d.append(f"the reference plays at {ref['lufs']} LUFS and this mix is delivered at {target}: set "
-                 f"project_set(target_lufs={round(ref['lufs'])}) to match it (quieter suits background game music)")
-    if ours.get("loudness_range_lu") is not None and ref.get("loudness_range_lu") is not None:
+    if whole and ref["lufs"] > -100 and abs(ref["lufs"] - target) > 3:
+        d.append(f"the reference plays at {ref['lufs']} LUFS, this mix is delivered at {target}: a level difference, not "
+                 f"a fault (everything below is measured at equal loudness). Released songs are mastered louder than "
+                 f"game music needs: change target_lufs only when the user wants that level")
+    if whole and ours.get("loudness_range_lu") is not None and ref.get("loudness_range_lu") is not None:
         x = ref["loudness_range_lu"] - ours["loudness_range_lu"]
         if abs(x) > 3:
             d.append(f"the reference {'moves more' if x > 0 else 'is steadier'} in level (loudness range "
@@ -653,13 +788,17 @@ def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
         more = ref["crest_db"] > ours["crest_db"]
         d.append(f"the reference is {'punchier (more transient peaks)' if more else 'denser/more compressed'} "
                  f"(crest {ref['crest_db']} vs {ours['crest_db']} dB)")
-    bands = []
-    for k, v in (ref.get("bands_pct") or {}).items():
-        mine = (ours.get("bands_pct") or {}).get(k, 0)
-        if abs(mine - v) >= 5:
-            bands.append(f"{k} {mine}% vs {v}%")
-    if bands:
-        d.append("band balance (this mix vs reference): " + ", ".join(bands))
+    more, less = [], []
+    for k, v in (ref.get("tone_db") or {}).items():
+        mine = (ours.get("tone_db") or {}).get(k)
+        if mine is None or max(mine, v) < -45:
+            continue  # neither has anything there
+        x = round(max(mine, -60.0) - max(v, -60.0), 1)
+        if abs(x) >= (6 if k in ("31 Hz", "16 kHz") else 3):  # the ends vary most, and an mp3 loses its top
+            (more if x > 0 else less).append(f"{k} {x:+g} dB")
+    if more or less:
+        d.append("tone at equal loudness, octave by octave, this mix has " + " and ".join(
+            x for x in (more and "more at " + ", ".join(more), less and "less at " + ", ".join(less)) if x))
     if ours.get("brightness_hz") and ref.get("brightness_hz"):
         r = ours["brightness_hz"] / ref["brightness_hz"]
         if r < 0.8 or r > 1.25:
@@ -673,13 +812,38 @@ def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
     return d
 
 
+def against_reference(audio: np.ndarray, sr: int, target: float, name: str, sheet: dict,
+                      span: tuple[int, int] | None = None) -> dict:
+    """The mix (or its samples span[0]:span[1]) next to a reference's sheet (reference.measure). A stretch is held
+    against the section of the reference that sits closest to it in level: a quiet verse is not judged by a chorus."""
+    from .reference import _trim, clock
+    if span is None:
+        i, j = _trim(audio, sr)
+        ours, theirs, at = mix_summary(audio[:, i:j], sr), sheet["mix"], None
+    else:
+        kw = _k_weight(audio, sr)
+        ours = mix_summary(audio[:, span[0]:span[1]], sr)
+        blocks = [_span_lufs(kw, a, a + 8 * sr) for a in range(0, max(1, audio.shape[1] - 8 * sr + 1), 4 * sr)]
+        here, loud = _span_lufs(kw, *span), max((v for v in blocks if v is not None), default=None)
+        under = min(0.0, here - loud) if here is not None and loud is not None else 0.0
+        parts = [x for x in sheet["detail"] if x["under"] is not None]
+        if parts and min(x["under"] for x in parts) > -1.5:
+            parts = []  # as loud throughout: any section would be a guess, so the whole recording
+        off = min((abs(x["under"] - under) for x in parts), default=0)
+        sec = max((x for x in parts if abs(x["under"] - under) <= off + 1), key=lambda x: x["to"] - x["from"], default=None)
+        theirs = sec["mix"] if sec else sheet["mix"]
+        at = f"{clock(sec['from'])}-{clock(sec['to'])}" if sec else None
+    return {"file": name, **({"reference_at": at} if at else {}), "this_mix": ours, "reference": theirs,
+            "differences": compare_reference(ours, theirs, target, span is None)}
+
+
 # ---- the report ---------------------------------------------------------------------------------------------------
 
-def report(p: Project, r, reference: str | None = None, probe: bool = True, section_bars: int | None = None,
+def report(p: Project, r, references: list[dict] | None = None, probe: bool = True, section_bars: int | None = None,
            tracks: list[str] | None = None, span: tuple[float, float] | None = None) -> dict:
     """Everything above for a project whose Renderer has run (r.master, r.post, r.pre). span: (start, end) in beats
     to report only the sections that overlap it, its bars in bar_lufs and masking measured inside it; levels stay
-    those of the whole mix."""
+    those of the whole mix. references: [{"file", "sheet"}] (reference.sheet) to hold the mix against."""
     sr, tm, bpb = r.sr, r.tm, p.beats_per_bar
     end = max(p.end, bpb)
     end_s = tm.sec(end)
@@ -697,7 +861,7 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
     names = {t.id: t.name for t in p.tracks}
     buses = {f"{t.name} (bus)" for t in p.tracks if t.kind == "bus"}
     label = {tid: (f"{names[tid]} (bus)" if f"{names[tid]} (bus)" in buses else names[tid]) for tid in r.post}
-    leads = {t.name for t in p.tracks if any(w in f"{t.name} {t.role or ''}".lower() for w in LEAD_WORDS)}
+    leads, lead_how = find_leads(p)
     mix_spec = Spectrum(master.mean(axis=0), sr)
     spectra = {label[tid]: Spectrum((sig * gain).mean(axis=0), sr) for tid, sig in r.post.items()
                if float(np.abs(sig).max(initial=0)) > 1e-6}
@@ -711,7 +875,10 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
     bar_lufs = [_span_lufs(kw, int(tm.sec(i * bpb) * sr), int(tm.sec(min(end, (i + 1) * bpb)) * sr))
                 for i in range(n_bars)]
     bar_lufs = [None if v is None or v < -70 else int(round(v)) for v in bar_lufs]
-    audible_midi = [t for t in p.tracks if t.kind == "midi" and t.id in r.pre]
+    from .engine import outputs_of
+    heard = {t.id: [r.pre[i] for i in (t.id, *(o.id for o in outputs_of(p, t))) if i in r.pre]  # a split kit is all its strips
+             for t in p.tracks if t.kind == "midi"}
+    audible_midi = [t for t in p.tracks if heard.get(t.id)]
     onsets = np.array(sorted(s for t in audible_midi for s, _ in _track_notes(t)))
     sections = []
     for name, s, e in section_spans(p, end, section_bars):
@@ -735,7 +902,7 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
                                   for (bn, _lo, _hi), v in zip(analysis.BANDS, nb)}
             levels = {n: _db(float(sp.power[fr].sum()) / mp) for n, sp in spectra.items()}
             levels = {n: round(v, 1) for n, v in sorted(levels.items(), key=lambda kv: -kv[1]) if v >= -30}
-            entry["tracks_db"] = dict(list(levels.items())[:8])
+            entry["tracks_db"] = dict(list(levels.items())[:32])
             pres = {n: float(sp.oct[fr][:, 5:8].sum()) for n, sp in spectra.items() if n not in buses}
             if pres and max(pres.values()) > EPS:
                 entry["most_present"] = max(pres, key=pres.get)
@@ -759,8 +926,30 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
     # masking
     if span:
         in_song = in_song & (fbeats >= span[0]) & (fbeats < span[1])
-    mask_tracks, pairs, mwarn = masking(spectra, buses, leads, fbars, in_song)
+    # group buses (something is routed into them) and the tracks of each split drum kit
+    groups = {label[t.id] for t in p.tracks if t.kind == "bus" and t.id in label
+              and any(x.output == t.id for x in p.tracks)}
+    family = {label[t.id]: (t.feed or {}).get("track") or t.id for t in p.tracks if t.id in label
+              and (t.kind == "output" or any((x.feed or {}).get("track") == t.id for x in p.tracks))}
+    quiet = {label[t.id] for t in p.tracks if t.id in label and family.get(label[t.id])
+             and (t.feed or {}).get("group") not in ("Kick", "Snare")}  # a split kit is heard by its kick and snare
+    mask_tracks, pairs, mwarn = masking(spectra, buses, leads, fbars, in_song, groups, family, quiet)
     warns += mwarn
+
+    # per-track loudness and dynamics, as delivered, over the bars asked for
+    by_id = {t.id: t for t in p.tracks}
+    percussive = {label[tid] for tid in r.post if tid in by_id and (
+        _is_drum_track(by_id[tid], None)
+        or any(w in f"{by_id[tid].name} {by_id[tid].role or ''}".lower() for w in PERCUSSIVE_WORDS))}
+    a0, a1 = 0, music_n
+    if span:
+        a0, a1 = int(tm.sec(span[0]) * sr), min(music_n, int(tm.sec(span[1]) * sr))
+    t0 = a0 / sr
+    dyn, dwarn = dynamics({label[tid]: sig[:, a0:a1] * gain for tid, sig in r.post.items()
+                           if label[tid] not in buses and float(np.abs(sig).max(initial=0)) > 1e-6},
+                          sr, percussive,
+                          lambda secs: (_frame_beats(tm, np.asarray(secs) + t0) // bpb).astype(int) + 1)
+    warns += dwarn
 
     # verify: silent bars from the real render, probe renders of every pitch used
     sel = [t for t in audible_midi if not tracks or t.name in tracks or t.id in tracks]
@@ -779,7 +968,7 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
                     probes[t.id] = res
     verify = {}
     for t in sel:
-        info, w = verify_track(p, t, r.pre.get(t.id), probes.get(t.id))
+        info, w = verify_track(p, t, sum(heard[t.id][1:], heard[t.id][0]), probes.get(t.id))
         if info:
             verify[t.name] = info
         warns += w
@@ -799,19 +988,30 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
 
     out = {"levels": f"as delivered: mix normalised to {target} LUFS (before the limiter)",
            "energy_arc": arc, "sections": sections, "bar_lufs": bar_lufs,
-           "masking": {"tracks": mask_tracks, "pairs": pairs}, "verify": verify}
+           "masking": {"tracks": mask_tracks, "pairs": pairs}, "dynamics": dyn, "verify": verify}
+    if lead_how == "named":
+        out["leads"] = sorted(leads)
+    elif lead_how == "inferred":
+        out["leads"] = sorted(leads)
+        out["leads_note"] = ("no track is named or given a role as the lead, so masking takes the highest single-line "
+                             "part: if that is wrong, add \"lead\" to the real lead's role "
+                             "(track_update(role=\"violin lead\")), which keeps its range checks")
+    else:
+        out["leads_note"] = ("no lead found: add \"lead\" to the lead's role (track_update(role=\"violin lead\")) so masking "
+                             "holds it on top")
     if section_bars:
         del out["energy_arc"]  # it would repeat each block's lufs, which the blocks already give
     if span:
         first, last = int(span[0] // bpb), min(n_bars, math.ceil(span[1] / bpb - 1e-9))
         out["bars"] = f"{first + 1}-{last}"  # bar_lufs starts at the first of these
         out["bar_lufs"] = bar_lufs[first:last]
-    if reference:
-        from .engine import _read
-        ref_audio = _read(Path(reference), sr)
-        ours = mix_summary(master[:, :music_n], sr)
-        theirs = mix_summary(ref_audio, sr)
-        out["reference"] = {"file": str(reference), "this_mix": ours, "reference": theirs,
-                            "differences": compare_reference(ours, theirs, target)}
+    if references:
+        cut = None
+        if span and int(round(tm.sec(min(span[1], end)) * sr)) - int(tm.sec(span[0]) * sr) >= 3 * sr:
+            cut = (int(tm.sec(span[0]) * sr), min(music_n, int(round(tm.sec(min(span[1], end)) * sr))))
+        rows = [against_reference(master[:, :music_n], sr, target, x["file"], x["sheet"], cut) for x in references]
+        for row in rows[1:]:
+            del row["this_mix"]  # said once
+        out["reference"] = rows[0] if len(rows) == 1 else rows
     out["warnings"] = warns
     return out

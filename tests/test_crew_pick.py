@@ -118,12 +118,12 @@ def test_the_review_shows_no_cost_column_when_no_run_reported_usage(song):
 
 
 def test_rejected_takes_are_counted_and_cost_names_its_unit(song):
-    studio.log("run", seat="composer", task="T1", what="start", agent="kilo · free-a")
+    studio.log("run", seat="composer", task="T1", what="start", agent="kilo · free-a", runner="kilo")
     studio.log("take", id="tk1", state="submitted", seat="composer")
     studio.log("take", id="tk1", state="accepted", seat="composer")
     studio.log("take", id="tk2", state="rejected", seat="composer", reason="empty")  # never submitted
     studio.log("run", seat="composer", task="T1", what="end", ok=True, cost_usd=0.5)
-    studio.log("run", seat="producer", task="T2", what="start", agent="kilo · free-b")
+    studio.log("run", seat="producer", task="T2", what="start", agent="kilo · free-b", runner="kilo")
     studio.log("task", id="T2", seat="producer", state="done", by="producer")
     studio.log("run", seat="producer", task="T2", what="end", ok=True, cost_usd=0.2)
     card = scorecard.crew_scorecard()
@@ -132,3 +132,28 @@ def test_rejected_takes_are_counted_and_cost_names_its_unit(song):
     table = scorecard.as_markdown(card)
     assert "1 of 2 takes accepted (1 first time, 1 rejected)" in table
     assert "| $0.50/take |" in table and "| $0.20/task |" in table
+
+
+def test_project_tokens_add_up_per_agent_app_and_only_api_runs_cost_money(song):
+    studio.log("run", seat="composer", task="T1", what="start", agent="claude · sonnet", runner="claude")
+    studio.log("run", seat="producer", task="T2", what="start", agent="codex · gpt", runner="codex")
+    # a Claude plan run: the dollar figure (logged before billing was recorded) is its API-rate price, not a cost
+    studio.log("run", seat="composer", task="T1", what="end", ok=True, input_tokens=1200, output_tokens=300,
+               cached_tokens=1000, cost_usd=0.25)
+    studio.log("run", seat="producer", task="T2", what="end", ok=True, input_tokens=500, output_tokens=50,
+               billing="plan")
+    studio.log("run", seat="mix", task="T3", what="start", agent="kilo · paid", runner="kilo")
+    studio.log("run", seat="mix", task="T3", what="end", ok=True, input_tokens=100, output_tokens=10, cost_usd=0.04)
+    studio.log("run", seat="sound", task="T4", what="start", agent="claude · api", runner="claude")
+    studio.log("run", seat="sound", task="T4", what="end", ok=True, input_tokens=10, output_tokens=1, cost_usd=0.5,
+               billing="api")  # Claude signed in with an API key
+    studio.log("run", seat="review", task="T5", what="start", agent="kilo · free", runner="kilo")
+    studio.log("run", seat="review", task="T5", what="end", ok=False)  # reported nothing
+    t = scorecard.crew_tokens()
+    assert (t["input_tokens"], t["output_tokens"], t["cached_tokens"]) == (1810, 361, 1000)
+    assert (t["runs"], t["metered"], t["priced"], t["plan_runs"], t["cost_usd"]) == (5, 4, 2, 2, 0.54)
+    by = t["by_runner"]
+    assert by["claude"]["cost_usd"] == 0.5 and by["claude"]["plan_runs"] == 1 and by["codex"]["priced"] == 0
+    assert by["kilo"]["cost_usd"] == 0.04 and by["kilo"]["runs"] == 2 and by["kilo"]["metered"] == 1
+    card = scorecard.crew_scorecard()
+    assert next(r for r in card["rows"] if r["seat"] == "composer")["priced"] == 0

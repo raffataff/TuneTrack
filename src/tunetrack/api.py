@@ -13,12 +13,16 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
-from . import analysis, config, edit, engine, eqmap, generators, notation, plugins, synths, theory, tracking
+from . import analysis, config, drumkits, edit, engine, eqmap, generators, notation, plugins, synths, theory, tracking
+from . import clipedit, cues, drumbook, mixdesk, phrasing, warp
 from . import harmony as harm
 from . import picture as pic
+from . import reference as refs
 from .model import Clip, Device, Note, Project, Track, project_lock, redo as _redo, session_root, undo as _undo
 
 STATE_FILE = config.HOME / "state.json"
@@ -143,7 +147,7 @@ class _Edit:
 # ---- parsing helpers ------------------------------------------------------------------------------------------
 
 def parse_device(spec, instrument: bool = True) -> Device | None:
-    """'synth:pad' | 'patch:<id>' | 'vst3:<plugin>' | 'sfz:<path>' | 'builtin:reverb' | 'eq:ssl' | dict | None."""
+    """'synth:pad' | 'kit:<drum kit>' | 'drum:<sound>' | 'patch:<id>' | 'vst3:<plugin>' | 'sfz:<path>' | 'builtin:reverb' | 'eq:ssl' | dict | None."""
     if spec in (None, "", "none"):
         return None
     if isinstance(spec, Device):
@@ -162,6 +166,10 @@ def parse_device(spec, instrument: bool = True) -> Device | None:
             if (d.get("type"), d.get("name")) != ("builtin", "eq"):
                 raise ValueError("engine applies only to the EQ (builtin:eq): ssl, nova or builtin")
             d["engine"] = eqmap.engine_name(d["engine"])
+        if d.get("type") in ("kit", "drum"):
+            dev = parse_device(f"{d['type']}:{d['name']}")
+            dev.params = drumkits.check_params({**dev.params, **d.get("params", {})}, keyboard=dev.type == "drum")
+            return dev
         return Device.from_json(d)
     s = str(spec).strip()
     if ":" in s and not re.match(r"^[A-Za-z]:[\\/]", s):
@@ -177,8 +185,15 @@ def parse_device(spec, instrument: bool = True) -> Device | None:
         kind = "builtin"
     if kind == "eq" and not instrument:  # eq:ssl / eq:nova / eq:builtin - the EQ on a chosen engine
         return Device("builtin", "eq", engine=eqmap.engine_name(name))
+    if (kind, name) == ("synth", "drums"):  # the old one-voice drum machine: songs that have it keep it, new tracks get a kit
+        kind, name = "kit", drumbook.DEFAULT_KIT
+    if kind == "kit":
+        base, params = drumkits.expand(name)
+        return Device("kit", base, params=params)
+    if kind == "drum":
+        return Device("drum", drumkits.sound_id(name))
     if kind not in ("synth", "sfz", "vst3", "builtin"):
-        raise ValueError(f"Unknown device kind {kind!r}; use synth:, patch:, vst3:, sfz: or builtin:")
+        raise ValueError(f"Unknown device kind {kind!r}; use synth:, kit:, drum:, patch:, vst3:, sfz: or builtin:")
     if kind == "synth" and name not in synths.SYNTHS:
         raise KeyError(f"Unknown synth {name!r}. Built-in synths: {', '.join(synths.SYNTHS)}")
     if kind == "builtin" and name not in synths.FX:
@@ -301,12 +316,21 @@ def project_new(name: str, folder: str | None = None, tempo: float = 120, key: s
     num, den = (int(x) for x in str(time_sig).split("/"))
     theory.Key(key)
     cfg = config.load_config()
-    p = Project(name=name, tempo=float(tempo), key=key, time_sig=[num, den], brief=brief or {}, path=path,
+    brief = dict(brief or {})
+    brief.update({k: v for k, v in _brief_styles(brief).items() if v})
+    p = Project(name=name, tempo=float(tempo), key=key, time_sig=[num, den], brief=brief, path=path,
                 sample_rate=int(cfg.get("default_sample_rate", 48000)),
                 eq_engine=eqmap.engine_name(eq_engine or cfg.get("eq_engine")))
     p.save(snapshot=False)
     _set_current(path)
     return {"project": str(path), "name": name, "eq_engine": p.eq_engine, **_eq_engine_notes(p.eq_engine)}
+
+
+def _brief_styles(b: dict) -> dict:
+    """Takes the genre style sheets (skill/styles) out of a brief's changes: style, and style2 to blend in. Each a
+    known name, "none", or None to go by the genre's words."""
+    from . import styles
+    return {k: styles.check(b.pop(k)) for k in ("style", "style2") if k in b}
 
 
 def _eq_engine_notes(eng: str) -> dict:
@@ -390,10 +414,11 @@ def project_info(project: str | None = None, clips: bool = True) -> dict:
                           for c in sorted(t.clips, key=lambda c: c.start)]
         tracks.append(d)
     return {
-        "project": str(p.path), "name": p.name, "brief": p.brief, "tempo": p.tempo, "key": p.key,
+        "project": str(p.path), "name": p.name, "rev": p.rev, "brief": _brief_out(p), "tempo": p.tempo, "key": p.key,
         "time_sig": f"{p.time_sig[0]}/{p.time_sig[1]}", "length_bars": round(p.end / bpb, 2),
         "duration_s": round(p.tempo_map().sec(p.end), 1),
         "loop": {"start": p.fmt_pos(p.loop["start"]), "end": p.fmt_pos(p.loop["end"])} if p.loop else None,
+        **({"punch": {"start": p.fmt_pos(p.punch["start"]), "end": p.fmt_pos(p.punch["end"])}} if p.punch else {}),
         "markers": [{"at": p.fmt_pos(m["at"]), "name": m["name"]} for m in sorted(p.markers, key=lambda m: m["at"])],
         **({"chord_track": harm.summary(p)} if p.chord_track else {}),
         "master": {k: (v if k != "fx" else [_fx_label(p, f) for f in v]) for k, v in p.master.items()},
@@ -404,6 +429,13 @@ def project_info(project: str | None = None, clips: bool = True) -> dict:
                      for r in pic.hit_rows(p)]} if p.hits else {}),
         "tracks": tracks,
     }
+
+
+def _brief_out(p: Project) -> dict:
+    """The brief, each reference track with what is borrowed from it in a line."""
+    if not p.brief.get("reference_tracks"):
+        return p.brief
+    return {**p.brief, "reference_tracks": [refs.line(p, r) for r in refs.rows(p)], "reference_tracks_are": refs.HOW}
 
 
 def _picture_line(p: Project) -> dict:
@@ -459,6 +491,48 @@ def picture(file: str | None = None, start: float | None = None, clear: bool = F
     if p.hits:
         out["hits"] = pic.hit_rows(p)
     return out
+
+
+# ---- reference tracks -------------------------------------------------------------------------------------------------
+
+def reference(file: str | None = None, use=None, note: str | None = None, remove: str | int | None = None,
+              project: str | None = None) -> dict:
+    """Recordings the piece takes something from. file: a recording to add (copied into the session), or one already
+    here (number from 1, or name) to change. use: what is borrowed, any of mix, form, groove, key, chords (default mix).
+    remove: a number or name. Returns every reference with its whole sheet, measured once per file."""
+    if (use is not None or note is not None) and file is None:
+        raise ValueError("which reference? pass file: a path, or the number or name of one that is here")
+    if use is not None:
+        refs._uses(use)
+    if file is not None:
+        known = refs.known(load(project), file)
+        if not known:
+            refs.sheet(load(project), refs.check(file))  # measured first: a file that cannot be used changes nothing
+        with _Edit(project) as p:
+            refs.adopt(p)
+            if known:
+                refs.edit(p, file, use, note)
+            else:
+                refs.add(p, file, use, note)
+    if remove is not None:
+        with _Edit(project) as p:
+            refs.edit(p, remove, remove=True)
+    p = load(project)
+    out = []
+    for i, r in enumerate(refs.rows(p), 1):
+        row = {"n": i, "file": r["file"], "use": r["use"], **({"note": r["note"]} if r.get("note") else {})}
+        try:
+            s = refs.sheet(p, r["path"])
+        except ValueError as e:
+            s, row["problem"] = None, str(e)
+        if s:
+            row.update(seconds=s["seconds"], **{k: s[k] for k in (*refs.USES, "curve")})
+            if not s["chords"]:
+                row["chords"] = {"missing": refs.chordbeat.missing()}
+        elif "problem" not in row:
+            row["problem"] = f"no file at {r['path']}"
+        out.append(row)
+    return {"references": out}
 
 
 def picture_frames(at=None, start=None, end=None, count: int = 12, project: str | None = None) -> dict:
@@ -541,56 +615,100 @@ def project_set(project: str | None = None, name: str | None = None, tempo: floa
                 loop: str | dict | None = None, length: str | float | None = None, tail: float | None = None,
                 target_lufs: float | None = None, ceiling_db: float | None = None,
                 master_volume_db: float | None = None, tempo_changes: list | None = None,
-                eq_engine: str | None = None) -> dict:
+                eq_engine: str | None = None, punch: str | dict | None = None) -> dict:
+    bad: list[str] = []
+
+    def field(name, fn):
+        """Apply one setting; a bad value is named and the rest still checked (nothing is saved on any error)."""
+        try:
+            fn()
+        except (ValueError, KeyError, TypeError, IndexError) as e:
+            bad.append(f"{name}: {e}")
+
+    def set_range(p, attr, v):
+        if v in ("off", "", False):
+            setattr(p, attr, None)
+            return
+        if isinstance(v, dict):
+            a, b = v["start"], v["end"]
+        else:
+            parts = re.split(r"\s*(?:-|to|\.\.)\s*", str(v).strip(), maxsplit=1)
+            if len(parts) != 2 or not all(parts):
+                raise ValueError(f"{v!r} is one position; a {attr} is a range from its first bar to the bar after "
+                                 f"its last, e.g. \"1:1-25:1\" for 24 bars")
+            a, b = parts
+        r = {"start": p.pos(a), "end": p.pos(b)}
+        if r["end"] <= r["start"]:
+            raise ValueError(f"{attr} end must be after its start")
+        setattr(p, attr, r)
+
+    def set_loop(p):
+        set_range(p, "loop", loop)
+
+    def set_length(p):
+        if length in ("auto", 0, ""):
+            p.length = None
+        elif isinstance(length, str) and ":" in length:
+            p.length = p.pos(length)  # an end position, e.g. "33:1"
+        else:
+            p.length = p.dur(length)
+
+    def set_brief(p):
+        b = dict(brief)
+        b.update(_brief_styles(b))  # None clears one, below
+        if b.get("reference_tracks"):
+            raise ValueError("reference tracks are added, changed and removed with reference()")
+        b.pop("reference_tracks", None)
+        ref = b.get("reference_file")
+        if ref:  # listen() compares every mix with it, so a wrong path is refused now rather than skipped later
+            path = refs.find(p, ref)
+            if not path.is_file():
+                raise ValueError(f"reference_file {ref!r} is not a file (absolute, or relative to the project folder)")
+            if path.suffix.lower() not in _AUDIO_EXT:
+                raise ValueError(f"reference_file {ref!r}: one of {', '.join(sorted(_AUDIO_EXT))}")
+        for k in [k for k, v in b.items() if v is None or v == ""]:  # an emptied field clears what was set
+            b.pop(k)
+            p.brief.pop(k, None)
+        p.brief.update(b)
+
+    def put(p, attr, value):
+        setattr(p, attr, value)
+
     with _Edit(project) as p:
         if eq_engine is not None:
-            p.eq_engine = eqmap.engine_name(eq_engine)
+            field("eq_engine", lambda: put(p, "eq_engine", eqmap.engine_name(eq_engine)))
         if name:
             p.name = name
         if tempo:
-            p.tempo = float(tempo)
+            field("tempo", lambda: put(p, "tempo", float(tempo)))
         if key:
-            p.key = theory.Key(key).text
+            field("key", lambda: put(p, "key", theory.Key(key).text))
         if time_sig:
-            p.time_sig = [int(x) for x in str(time_sig).split("/")]
+            field("time_sig", lambda: put(p, "time_sig", [int(x) for x in str(time_sig).split("/")]))
         if brief:
-            if "style" in brief:  # a genre style sheet (skill/styles): a known name, or none
-                from . import styles
-                brief = dict(brief)
-                st = styles.check(brief.pop("style"))
-                if st:
-                    p.brief["style"] = st
-                else:
-                    p.brief.pop("style", None)
-            p.brief.update(brief)
+            field("brief", lambda: set_brief(p))
         if loop is not None:
-            if loop in ("off", "", False):
-                p.loop = None
-            elif isinstance(loop, dict):
-                p.loop = {"start": p.pos(loop["start"]), "end": p.pos(loop["end"])}
-            else:
-                a, b = re.split(r"\s*(?:-|to|\.\.)\s*", str(loop), maxsplit=1)
-                p.loop = {"start": p.pos(a), "end": p.pos(b)}
-            if p.loop and p.loop["end"] <= p.loop["start"]:
-                raise ValueError("loop end must be after its start")
+            field("loop", lambda: set_loop(p))
+        if punch is not None:
+            field("punch", lambda: set_range(p, "punch", punch))
         if length is not None:
-            if length in ("auto", 0, ""):
-                p.length = None
-            elif isinstance(length, str) and ":" in length:
-                p.length = p.pos(length)  # an end position, e.g. "33:1"
-            else:
-                p.length = p.dur(length)
+            field("length", lambda: set_length(p))
         if tail is not None:
-            p.tail = float(tail)
+            field("tail", lambda: put(p, "tail", float(tail)))
         if target_lufs is not None:
-            p.master["target_lufs"] = float(target_lufs)
+            field("target_lufs", lambda: p.master.__setitem__("target_lufs", float(target_lufs)))
         if ceiling_db is not None:
-            p.master["ceiling_db"] = float(ceiling_db)
+            field("ceiling_db", lambda: p.master.__setitem__("ceiling_db", float(ceiling_db)))
         if master_volume_db is not None:
-            p.master["volume_db"] = float(master_volume_db)
+            field("master_volume_db", lambda: p.master.__setitem__("volume_db", float(master_volume_db)))
         if tempo_changes is not None:
-            p.tempo_changes = [[p.pos(a), float(b)] for a, b in tempo_changes]
+            field("tempo_changes", lambda: put(p, "tempo_changes", [[p.pos(a), float(b)] for a, b in tempo_changes]))
+        if bad:
+            raise ValueError("Nothing was changed. " + "; ".join(bad))
     info = project_info(project, clips=False)
+    if brief and {"genre", "style", "style2"} & set(brief):
+        from . import styles
+        info["style_sheets"] = styles.label(info["brief"])  # what the genre came to: seen at once when it is wrong
     return {**info, **_eq_engine_notes(info["eq_engine"])} if eq_engine is not None else info
 
 
@@ -606,13 +724,23 @@ def markers(project: str | None = None, add: list | None = None, remove: list | 
     return {"markers": [{"at": p.fmt_pos(m["at"]), "name": m["name"]} for m in sorted(p.markers, key=lambda m: m["at"])]}
 
 
-def _span(p: Project, at=None, end=None, section: str | None = None) -> tuple[float, float | None]:
-    """A range from a marker section and/or at/end positions (at/end override the section's edges)."""
+def _end_bar(p: Project, end) -> float:
+    """A reading range's end: a bare bar number ("24"; a number is beats) runs through the end of that bar, the
+    way "bars 1-24" is meant; "24:1" stays exclusive."""
+    if isinstance(end, str) and re.fullmatch(r"\s*(?:bar\s*)?\d+\s*", end.lower()):
+        return p.pos(end) + p.beats_per_bar
+    return p.pos(end)
+
+
+def _span(p: Project, at=None, end=None, section: str | None = None,
+          through: bool = False) -> tuple[float, float | None]:
+    """A range from a marker section and/or at/end positions (at/end override the section's edges).
+    through: a bare bar number as end includes that bar (reading tools: score, listen)."""
     s, e = harm.section_range(p, section) if section else (0.0, None)
     if at is not None:
         s = p.pos(at)
     if end is not None:
-        e = p.pos(end)
+        e = _end_bar(p, end) if through else p.pos(end)
     if e is not None and e <= s + 1e-9:
         raise ValueError(f"the range ends ({p.fmt_pos(e)}) before it starts ({p.fmt_pos(s)})")
     return s, e
@@ -679,40 +807,194 @@ def redo(project: str | None = None) -> dict:
 
 # ---- tracks ------------------------------------------------------------------------------------------------------
 
+def _pan_value(v, notes: list | None = None) -> float:
+    """A pan on the -1 (left) .. 1 (right) scale. 1 < |v| <= 100 is read as percent (noted); beyond that raises."""
+    x = float(v)
+    if abs(x) <= 1.0:
+        return x
+    if abs(x) <= 100.0:
+        if notes is not None:
+            notes.append(f"pan {x:g} read as {x / 100:g} (pan is -1 left .. 1 right)")
+        return x / 100.0
+    raise ValueError(f"pan {x:g} is out of range: pan is -1 (left) .. 1 (right)")
+
+
+def _is_modo(dev: Device | None) -> bool:
+    """A MODO DRUM kit: the instrument whose pieces can play on outputs of their own."""
+    if dev is None or dev.type != "vst3":
+        return False
+    name = dev.name
+    if dev.patch:
+        try:
+            name = plugins.get_patch(dev.patch).get("plugin", name)
+        except KeyError:
+            return False
+    return "modo drum" in str(name).lower()
+
+
+def _kit_groups(dev: Device | None) -> list[str]:
+    """The pieces a drum kit splits into, one output track each. Empty: not a kit that splits."""
+    if dev is not None and dev.type == "kit":
+        return list(drumkits.GROUPS)
+    if _is_modo(dev):
+        from . import modo
+        return list(modo.SPLIT_GROUPS)
+    return []
+
+
+def _fit_outputs(p: Project, t: Track, bus: str) -> list[str]:
+    """Give a split kit's track one output track per piece of the kit it plays now: those it has stay as they are
+    mixed, missing ones are added after them (into `bus`), and pieces this kit has not got go. Returns the names added."""
+    groups = _kit_groups(t.instrument)
+    have = {(o.feed or {}).get("group"): o for o in engine.outputs_of(p, t)}
+    made = []
+    at = p.tracks.index(t) + 1
+    for i, group in enumerate(groups):
+        o = have.get(group)
+        if o is None:
+            name = f"{t.name} {group}"
+            while any(x.name.lower() == name.lower() for x in p.tracks):
+                name += "'"
+            o = Track(id=p.new_id("t"), name=name, kind="output", output=bus, role=t.role or "drums", layer=t.layer, color=t.color)
+            p.tracks.insert(at, o)
+            made.append(o.name)
+        o.feed = {"track": t.id, "bus": i + 1, "group": group}
+        at = p.tracks.index(o) + 1
+    for group, o in have.items():
+        if group not in groups:
+            _drop_output(p, o, t.id)
+    return made
+
+
+def _split_kit(p: Project, t: Track, notes: list[str]) -> list[str]:
+    """Split a drum kit's track into its pieces: one output track per group (_kit_groups) right after it, all into a
+    bus named "<track> Bus" that goes where the track went. The MIDI stays on the track. A MODO DRUM kit's own strip
+    keeps what MODO does not send out (its FX returns), into the bus too; a built-in kit's plays nothing any more, so
+    its mix moves on (inserts, fader and pan to the bus, plain sends to every piece) and the kit sounds as before.
+    Returns the names of the tracks made."""
+    if engine.outputs_of(p, t):
+        return []
+    built_in = t.instrument.type == "kit"
+    mixed = built_in and bool(t.fx or t.automation or t.volume_db or t.pan)
+    names = {x.name.lower(): x for x in p.tracks}
+    name, n = f"{t.name} Bus", 2
+    bus = names.get(name.lower())
+    if bus is not None and (bus.kind != "bus" or mixed):  # a mixed strip needs a bus of its own to keep its sound
+        while name.lower() in names:
+            name, n = f"{t.name} Bus {n}", n + 1
+        bus = None
+    made = []
+    if bus is None:
+        bus = Track(id=p.new_id("t"), name=name, kind="bus", output=t.output, role=t.role or "drums",
+                    layer=t.layer, color=t.color)
+        p.tracks.insert(p.tracks.index(t) + 1, bus)
+        made.append(bus.name)
+    pieces_send = []
+    if built_in:
+        if mixed:
+            bus.fx, bus.automation, bus.volume_db, bus.pan, bus.sends = t.fx, t.automation, t.volume_db, t.pan, t.sends
+            t.fx, t.automation, t.volume_db, t.pan = [], {}, 0.0, 0.0
+            notes.append(f"the kit's inserts, fader and sends are on '{bus.name}' now, so it sounds as it did")
+        else:
+            pieces_send = t.sends
+        t.sends = []
+    t.output = bus.id
+    pieces = _fit_outputs(p, t, bus.id)
+    made += pieces
+    for o in engine.outputs_of(p, t):
+        o.sends = [dict(s) for s in pieces_send]
+    kick = _kit_kick(p, t)
+    if kick is not None and (moved := _rekey(p, t.id, kick.id)):
+        notes.append(f"sidechain keys on '{t.name}' now key from '{kick.name}' ({', '.join(moved)})")
+    if not built_in:
+        try:
+            from . import modo
+            from .engine import resolve_device
+            inst = resolve_device(t.instrument, p, True)
+            if inst and inst.get("state"):
+                notes += modo.route_state(Path(inst["state"]).read_bytes(),
+                                          {g: i + 1 for i, g in enumerate(modo.SPLIT_GROUPS)})[1]
+        except Exception:  # noqa: BLE001 - the notes are a courtesy
+            pass
+    notes.append(f"'{t.name}' is split into its pieces: mix each on its own track ({', '.join(pieces)}), the kit as a "
+                 f"whole on '{bus.name}'. Write the drum notes on '{t.name}'"
+                 + (", which makes no sound itself." if built_in else "; its own strip keeps only MODO's FX returns."))
+    return made
+
+
+def _drop_output(p: Project, o: Track, key: str) -> None:
+    """Remove one output track of a split kit; what was keyed from it is keyed from track `key`."""
+    _rekey(p, o.id, key)
+    p.tracks.remove(o)
+    for x in p.tracks:
+        x.sends = [s for s in x.sends if s["to"] != o.id]
+        if x.output == o.id:
+            x.output = "master"
+
+
+def _unsplit_kit(p: Project, t: Track) -> list[str]:
+    """Remove the output tracks of a split kit; the kit plays whole on its own strip again (with the sends all of a
+    built-in kit's pieces had)."""
+    gone = engine.outputs_of(p, t)
+    if gone and t.instrument is not None and t.instrument.type == "kit":
+        t.sends += [s for s in gone[0].sends if all(s in o.sends for o in gone) and s not in t.sends]
+    for o in gone:
+        _drop_output(p, o, t.id)  # a key on a piece hears the whole kit again
+    return [o.name for o in gone]
+
+
 def track_add(name: str, instrument=None, kind: str = "midi", project: str | None = None, volume_db: float = 0.0,
               pan: float = 0.0, role: str | None = None, layer: str | None = None, output: str = "master",
-              color: str | None = None, fx: list | None = None) -> dict:
+              color: str | None = None, fx: list | None = None, split: bool | None = None) -> dict:
+    """split (a built-in or MODO DRUM kit, on by default): each piece on an output track of its own (_split_kit)."""
+    notes: list[str] = []
+    pan = _pan_value(pan, notes)
+    if kind == "output":
+        raise ValueError("output tracks come from splitting a drum kit: track_add(..., instrument=<kit>) or "
+                         "track_update(<kit track>, split=True)")
     with _Edit(project) as p:
         if any(t.name.lower() == name.lower() for t in p.tracks):
             raise ValueError(f"A track named {name!r} already exists")
         t = Track(id=p.new_id("t"), name=name, kind=kind, instrument=parse_device(instrument) if kind == "midi" else None,
-                  volume_db=float(volume_db), pan=float(pan), role=role, layer=layer, color=color)
+                  volume_db=float(volume_db), pan=pan, role=role, layer=layer, color=color)
+        _check_builtin(t.instrument)
         if output != "master":
             t.output = p.track(output).id
         for f in fx or []:
-            t.fx.append(parse_device(f, instrument=False))
+            d = parse_device(f, instrument=False)
+            _check_builtin(d)
+            t.fx.append(d)
         p.tracks.append(t)
-    return {"track": t.id, "name": t.name, "instrument": t.instrument.label() if t.instrument else None}
+        made = []
+        if kind == "midi" and split is not False and _kit_groups(t.instrument):
+            made = _split_kit(p, t, notes)
+    return {"track": t.id, "name": t.name, "instrument": t.instrument.label() if t.instrument else None,
+            **({"made": made} if made else {}), **({"notes": notes} if notes else {})}
 
 
 def track_update(track: str, project: str | None = None, name: str | None = None, instrument=None,
                  volume_db: float | None = None, pan: float | None = None, mute: bool | None = None,
                  solo: bool | None = None, output: str | None = None, sends: list | None = None,
                  role: str | None = None, layer: str | None = None, color: str | None = None,
-                 instrument_params: dict | None = None, input: list | int | None = None) -> dict:
-    """sends: [{"to": "Reverb", "db": -12}] replaces the send list. instrument_params merges into the instrument.
+                 instrument_params: dict | None = None, input: list | int | None = None,
+                 split: bool | None = None, solo_safe: bool | None = None, group: str | None = None) -> dict:
+    """sends: [{"to": "Reverb", "db": -12}] replaces the send list; "pre": True sends from before the fader and pan.
+    solo_safe: it keeps playing while other tracks are soloed. group: the console's fader group, "A".."H" ("" = none).
+    instrument_params merges into the instrument.
+    split (built-in and MODO DRUM kits): True puts each piece on an output track of its own, False removes them.
     input (audio tracks): the interface input it records, from 1 (2, or [1, 2] for a stereo pair; 0 = none).
     volume_db / pan on a track whose fader is automated moves its whole curve by the change (answer: `moved`)."""
     moved = {}
+    notes: list[str] = []
+    if pan is not None:
+        pan = _pan_value(pan, notes)
     with _Edit(project) as p:
         t = p.track(track)
         # An automated fader plays its curve, not its level: a new level moves the curve by the difference, so
         # the fader still does what it says (the Desk's faders and an agent alike).
-        for k, v, lo, hi in (("volume_db", volume_db, -120.0, 24.0), ("pan", pan, -1.0, 1.0)):
-            by = 0.0 if v is None else float(v) - float(getattr(t, k))
-            if t.automation.get(k) and abs(by) > 1e-9:
-                t.automation[k] = [[b, round(min(hi, max(lo, float(x) + by)), 3)] for b, x in t.automation[k]]
-                moved[k] = round(by, 3)
+        for k, v in (("volume_db", volume_db), ("pan", pan)):
+            if v is not None and (by := mixdesk.shift_lane(t, k, v)):
+                moved[k] = by
         if name:
             t.name = name
         if input is not None:
@@ -721,13 +1003,33 @@ def track_update(track: str, project: str | None = None, name: str | None = None
             chans = [int(c) for c in (input if isinstance(input, (list, tuple)) else [input]) if int(c) > 0][:2]
             t.input = chans or None
         if instrument is not None:
+            was = _kit_groups(t.instrument)
             t.instrument = parse_device(instrument)
+            _check_builtin(t.instrument)
+            if engine.outputs_of(p, t):
+                now = _kit_groups(t.instrument)
+                if not now:
+                    notes.append(f"removed the kit's output tracks ({', '.join(_unsplit_kit(p, t))}): "
+                                 f"the new instrument plays on '{t.name}' itself")
+                elif now != was:  # MODO DRUM to a built-in kit or back: the pieces both have keep their mix
+                    before = {o.name for o in engine.outputs_of(p, t)}
+                    added = _fit_outputs(p, t, t.output)
+                    gone = sorted(before - {o.name for o in engine.outputs_of(p, t)})
+                    notes.append(f"the split follows the new kit: added {', '.join(added) or 'nothing'}, "
+                                 f"removed {', '.join(gone) or 'nothing'}")
         if instrument_params:
             if not t.instrument:
                 raise ValueError("track has no instrument")
-            t.instrument.params.update(instrument_params)
+            if t.instrument.type in ("kit", "drum"):  # an empty value takes a setting back
+                t.instrument.params = drumkits.check_params({**t.instrument.params, **instrument_params},
+                                                            keyboard=t.instrument.type == "drum")
+            else:
+                _check_builtin(t.instrument, instrument_params)
+                t.instrument.params.update(instrument_params)
+        if group is not None:
+            t.group = mixdesk.group_name(group)
         for k, v in (("volume_db", volume_db), ("pan", pan), ("mute", mute), ("solo", solo), ("role", role),
-                     ("layer", layer), ("color", color)):
+                     ("layer", layer), ("color", color), ("solo_safe", solo_safe)):
             if v is not None:
                 setattr(t, k, v)
         if output is not None:
@@ -740,13 +1042,25 @@ def track_update(track: str, project: str | None = None, name: str | None = None
                 cur = next((x for x in p.tracks if x.id == cur.output), None)
             t.output = to.id if to else "master"
         if sends is not None:
-            t.sends = [{"to": p.track(s["to"]).id, "db": float(s.get("db", -12))} for s in sends]
-    return {"track": t.id, "name": t.name, **({"moved": moved} if moved else {})}
+            t.sends = [{"to": p.track(s["to"]).id, "db": float(s.get("db", -12)), **({"pre": True} if s.get("pre") else {})}
+                       for s in sends]
+        made = []
+        if split is True:
+            if t.kind != "midi" or not _kit_groups(t.instrument):
+                raise ValueError(f"'{t.name}' has no kit that splits: only a built-in drum kit (kit:<name>) or MODO DRUM does")
+            made = _split_kit(p, t, notes)
+            if not made:
+                notes.append(f"'{t.name}' is already split")
+        elif split is False and engine.outputs_of(p, t):
+            notes.append(f"removed {', '.join(_unsplit_kit(p, t))}: the whole kit plays on '{t.name}'")
+    return {"track": t.id, "name": t.name, **({"made": made} if made else {}), **({"moved": moved} if moved else {}),
+            **({"notes": notes} if notes else {})}
 
 
 def track_remove(track: str, project: str | None = None) -> dict:
     with _Edit(project) as p:
         t = p.track(track)
+        with_it = _unsplit_kit(p, t)  # a split kit's output tracks go with it
         p.tracks.remove(t)
         unkeyed = []
         for o in p.tracks:
@@ -759,6 +1073,8 @@ def track_remove(track: str, project: str | None = None) -> dict:
                     f.sidechain = None
                     unkeyed.append(f"{owner} fx {i} ({f.label()})")
     res: dict = {"removed": t.name}
+    if with_it:
+        res["also_removed"] = with_it
     if unkeyed:
         res["warnings"] = [f"{u} lost its sidechain key '{t.name}'. A plugin whose external sidechain switch is still "
                            f"on won't react to anything now: give it a new key or turn the switch off "
@@ -835,14 +1151,35 @@ def _sidechain_device_check(dev: Device) -> None:
         raise ValueError(f"{entry['name']} has no sidechain input (it takes {entry['inputs']} input channels)")
 
 
-def _sidechain_key(p: Project, owner: str, ref) -> str | None:
-    """Resolve the sidechain source for an effect on `owner` (track name/id or "master") to a track id."""
+def _kit_kick(p: Project, t: Track) -> Track | None:
+    """The Kick output of a split kit's track (None when it is not split)."""
+    return next((o for o in engine.outputs_of(p, t) if (o.feed or {}).get("group") == "Kick"), None)
+
+
+def _rekey(p: Project, old: str, new: str) -> list[str]:
+    """Point every sidechain keyed from track `old` at track `new`; the effects moved, as "<owner> fx <i>"."""
+    moved = []
+    for owner, chain in [(o.name, o.fx) for o in p.tracks] + [("master", p.master.get("fx", []))]:
+        for i, f in enumerate(chain):
+            if isinstance(f, Device) and f.sidechain == old:
+                f.sidechain = new
+                moved.append(f"{owner} fx {i}")
+    return moved
+
+
+def _sidechain_key(p: Project, owner: str, ref, notes: list[str] | None = None) -> str | None:
+    """Resolve the sidechain source for an effect on `owner` (track name/id or "master") to a track id. A split
+    kit keys from its Kick output: the pieces do not play on the kit's own strip."""
     if ref in (None, "", "none", False):
         return None
     key = p.track(ref)
     if key.kind == "bus":
         raise ValueError(f"'{key.name}' is a bus. A sidechain key must be a MIDI or audio track (its own sound, "
                          f"before its fader)")
+    if (kick := _kit_kick(p, key)) is not None:
+        if notes is not None:
+            notes.append(f"keyed from '{kick.name}': the split kit's own strip does not play the pieces")
+        key = kick
     if owner != "master":
         t = p.track(owner)
         if t.id == key.id:
@@ -871,6 +1208,8 @@ def _keys_on(p: Project, start: str, target: str) -> bool:
 def _sidechain_switches(dev: Device, on: bool, user_params: dict | None = None) -> tuple[dict, list[str]]:
     """Params that turn the plugin's external-sidechain switch(es) on or off ("External S/C", "Low Ext S/C",
     "EXT Sidechain"...), unless the caller already set one. Runs the plugin in a worker to read its parameters."""
+    if dev.type == "builtin" and dev.name == "imprint" and "shift" not in {**dev.params, **(user_params or {})}:
+        return ({"shift": 0.0}, []) if on else ({}, [])  # the key's own shape, not one moved up as it is without a key
     if dev.type != "vst3":
         return {}, []
     try:
@@ -895,6 +1234,7 @@ def fx_add(track: str, device, project: str | None = None, index: int | None = N
     """track = a track name/id or "master". device = 'builtin:reverb', 'vst3:TDR Nova', 'patch:<id>' or dict.
     sidechain = a track whose sound (pre-fader, its own instrument + inserts) feeds the effect's sidechain input."""
     dev = parse_device(device, instrument=False)
+    _check_builtin(dev)
     notes: list[str] = []
     if sidechain not in (None, "", "none"):
         _sidechain_device_check(dev)
@@ -902,13 +1242,55 @@ def fx_add(track: str, device, project: str | None = None, index: int | None = N
         switch, notes = _sidechain_switches(dev, True)
         dev.params.update(switch)
     with _Edit(project) as p:
-        dev.sidechain = _sidechain_key(p, track, sidechain)
+        dev.sidechain = _sidechain_key(p, track, sidechain, notes)
         notes += _eq_notes(p, dev)
         chain = _fx_chain(p, track)
         chain.insert(len(chain) if index is None else int(index), dev)
         labels = [_fx_label(p, f) for f in chain]
     return {"track": track, "fx": labels, **({"params": dev.params} if dev.sidechain else {}),
             **({"notes": notes} if notes else {})}
+
+
+def _check_builtin(dev: Device | None, params: dict | None = None) -> dict:
+    """A built-in effect's or synth's settings checked by name and range when they're set (`params`, or the
+    device's own), so a bad one is an error now rather than a track dropped at render. Others pass through."""
+    params = dev.params if params is None and dev is not None else (params or {})
+    if dev is None or dev.type not in ("builtin", "synth"):
+        return dict(params)
+    if eqmap.is_eq(dev):
+        eqmap.settings(params)
+        return {k: float(v) for k, v in params.items()}
+    return synths.check_params(dev.type, dev.name, params)
+
+
+def mix_problems(project: str | None = None, p: Project | None = None) -> list[str]:
+    """Tracks a render would drop, found without rendering: an audible track whose instrument or effects can't be
+    built (a bad built-in setting, a missing SFZ or patch). Bus and master effects too: a bad one silences its bus."""
+    p = p or load(project)
+    playing = engine.soloed_sources(p)
+    out = []
+    for t in p.tracks:
+        if t.mute or (t.kind != "bus" and t.id not in playing):
+            continue
+        if t.kind == "midi" and not (t.instrument and any(c.notes for c in t.clips if not c.muted)):
+            continue
+        devs = [(d, False) for d in t.fx] + ([(t.instrument, True)] if t.kind == "midi" else [])
+        for d, inst in devs:
+            if d is None or d.bypass:
+                continue
+            try:
+                _check_builtin(d)
+                engine.resolve_device(d, p, inst)
+            except Exception as e:  # noqa: BLE001 - reported, not raised: the caller decides
+                out.append(f"track '{t.name}': {d.label()}: {e}")
+    for i, d in enumerate(p.master.get("fx", [])):
+        if isinstance(d, Device) and not d.bypass:
+            try:
+                _check_builtin(d)
+                engine.resolve_device(d, p, False)
+            except Exception as e:  # noqa: BLE001
+                out.append(f"master fx {i}: {d.label()}: {e}")
+    return out
 
 
 def _eq_notes(p: Project, dev: Device) -> list[str]:
@@ -928,7 +1310,8 @@ def fx_update(track: str, index: int, project: str | None = None, params: dict |
     A replaced device keeps the old one's sidechain key."""
     old = _fx_at(_fx_chain(load(project), track), track, index)
     new = parse_device(replace, instrument=False) if replace is not None else old
-    key = old.sidechain if sidechain is None else (sidechain or None)
+    _check_builtin(new, {**(new.params if replace is not None else {}), **(params or {})})
+    key = old.sidechain if sidechain is None else (None if str(sidechain).lower() in ("", "none") else sidechain)
     switch, notes = {}, []
     if key and (sidechain not in (None, "") or replace is not None):  # newly keyed, or a new device to key
         _sidechain_device_check(new)
@@ -941,7 +1324,7 @@ def fx_update(track: str, index: int, project: str | None = None, params: dict |
         if replace is not None:
             dev = chain[int(index)] = new
         if sidechain is not None or replace is not None:
-            dev.sidechain = _sidechain_key(p, track, key)
+            dev.sidechain = _sidechain_key(p, track, key, notes)
         dev.params.update(switch)
         if params:
             dev.params.update(params)
@@ -952,6 +1335,24 @@ def fx_update(track: str, index: int, project: str | None = None, params: dict |
     return {"track": track, "fx": labels, "params": dev.params, **({"notes": notes} if notes else {})}
 
 
+def device_state(track: str, slot: str | int, state: str, project: str | None = None) -> dict:
+    """Keep what was set in a plugin's own window: `state` (a file under the session folder, relative to it) becomes
+    the device's saved state, and its settings, which that state now holds, are cleared. slot: "inst" or the
+    effect's place in the track's chain (the master's: track "master")."""
+    with _Edit(project) as p:
+        if str(slot) == "inst":
+            dev = p.track(track).instrument
+            if dev is None or dev.type != "vst3":
+                raise ValueError(f"{track} has no plugin instrument")
+        else:
+            dev = _fx_at(_fx_chain(p, track), track, int(slot))
+            if dev.type != "vst3":
+                raise ValueError(f"effect {slot} on {track} is not a plugin")
+        dev.state = str(state)
+        dev.params = {}
+    return {"track": track, "slot": slot, "state": dev.state}
+
+
 def fx_remove(track: str, index: int, project: str | None = None) -> dict:
     with _Edit(project) as p:
         chain = _fx_chain(p, track)
@@ -959,6 +1360,86 @@ def fx_remove(track: str, index: int, project: str | None = None) -> dict:
         chain.remove(removed)
         labels = [_fx_label(p, f) for f in chain]
     return {"removed": removed.label(), "fx": labels}
+
+
+def fx_move(track: str, index: int, to_index: int | None = None, to_track: str | None = None, copy: bool = False,
+            project: str | None = None) -> dict:
+    """Move an effect along its chain, or onto another track, bus or "master", with everything it has: settings,
+    saved state, automation, sidechain key. The signal runs from place 0 up, so the order is the sound.
+    to_index: the place it ends up at (0 = first; None = last). copy=True leaves the original where it is."""
+    with _Edit(project) as p:
+        src = _fx_chain(p, track)
+        dev = _fx_at(src, track, index)
+        dest = track if to_track in (None, "") else to_track
+        dst = _fx_chain(p, dest)
+        if dst is not src and dev.sidechain:
+            try:  # its key may be the very track it would land on, or be keyed by that track
+                _sidechain_key(p, dest, dev.sidechain)
+            except ValueError as e:
+                raise ValueError(f"{dev.label()} stays where it is: {e}. Disconnect its sidechain first") from None
+        if copy:
+            dev = Device.from_json(json.loads(json.dumps(dev.to_json())))
+        else:
+            del src[int(index)]
+        at = len(dst) if to_index is None else max(0, min(len(dst), int(to_index)))
+        dst.insert(at, dev)
+        out = {"moved" if not copy else "copied": dev.label(), "track": dest, "index": at,
+               "fx": [_fx_label(p, f) for f in dst]}
+        if dst is not src:
+            out["from"] = [_fx_label(p, f) for f in src]
+    return out
+
+
+def mix_copy(track: str, to: list | str, what: list | None = None, project: str | None = None) -> dict:
+    """Copy one strip's settings onto others. what: any of "level", "pan", "inserts", "sends", "output" (default:
+    inserts, sends and pan). Inserts replace the ones there."""
+    with _Edit(project) as p:
+        return mixdesk.copy_strip(p, track, [to] if isinstance(to, str) else list(to), what)
+
+
+def mix_scene(op: str = "list", slot: str | None = None, name: str | None = None, what: list | None = None,
+              project: str | None = None) -> dict:
+    """The console's stored mixes, eight slots "A".."H" kept with the project. op: "save" stores the whole mix as it
+    is (levels, pans, mutes, solos, inserts, sends, routing, the master), "recall" brings one back, "name", "delete",
+    "list". what (recall): only some of "levels", "pans", "mutes", "inserts", "sends", "routing", "master".
+    Notes, instruments and fader automation are never touched, tracks added since are left alone, and a recall is
+    one edit: undo takes it back."""
+    if op == "list":
+        return {"scenes": mixdesk.scene_list(load(project).to_json())}
+    with _Edit(project) as p:
+        return mixdesk.scene(p, op, slot, name, what)
+
+
+def balance(levels: dict | None = None, rest: str = "roles", start=None, end=None, section: str | None = None,
+            apply: bool = True, project: str | None = None) -> dict:
+    """A rough mix: measure how loud each part is where it plays and set the faders so that it sits where asked.
+    levels: {track, kit or bus: dB against the lead (0), or "front", "near", "mid", "behind", "far"}. rest: "roles"
+    puts every other part at the usual place for its role, "keep" leaves them. Volume curves move as a whole. The
+    old mix is stored as a scene first, in the same edit. apply=False: only what it would do."""
+    from . import balance as _bal
+    if rest not in ("roles", "keep"):
+        raise ValueError(f'rest is "roles" or "keep", not {rest!r}')
+    p = load(project)
+    span = None
+    if start is not None or end is not None or section:
+        s, e = _span(p, start, end, section, through=True)
+        span = (s, e if e is not None else max(p.end, p.beats_per_bar))
+    rev = p.rev
+    moved, out = _bal.work_out(p, levels, rest == "roles", span)
+    if not apply:
+        return {"applied": False, **out}
+    if not moved:
+        return {"applied": False, "why": "every part is already in its place", **out}
+    with _Edit(project) as now:
+        if now.rev != rev:
+            raise ConflictError("The project changed while its parts were measured: nothing was moved, call it again")
+        slot = _bal.keep_before(now)
+        for t in now.tracks:
+            if t.id in moved:
+                mixdesk.shift_lane(t, "volume_db", moved[t.id])
+                t.volume_db = moved[t.id]
+    back = f'mix_scene("recall", "{slot}", what=["levels"]) or undo()' if slot else "undo() (every scene slot is taken)"
+    return {"applied": True, "old_mix": back, **out}
 
 
 def _auto_target(p: Project, track: str, device, param: str) -> tuple[Device, str, bool]:
@@ -971,8 +1452,9 @@ def _auto_target(p: Project, track: str, device, param: str) -> tuple[Device, st
         dev = t.instrument
         if dev is None:
             raise ValueError(f"{t.name} has no instrument")
-        if dev.type == "sfz":
-            raise ValueError("an SFZ instrument has no settings to automate: shape it with cc() (CC1/CC11, bend)")
+        if dev.type in ("sfz", "kit", "drum"):
+            raise ValueError("a sampled instrument has no settings to automate: shape it with cc() (CC1/CC11, bend), "
+                             "or automate an effect on the track")
     else:
         try:
             index = int(device)
@@ -1011,9 +1493,14 @@ def automation(track: str, param: str = "volume_db", points: list | None = None,
             dev, _label, numeric = _auto_target(p, track, device, param)
             lanes, who = dev.automation, {"track": track if track == "master" else p.track(track).name}
         lane = [] if clear else list(lanes.get(param, []))
+        notes: list[str] = []
         for pos, v in points or []:
             b = p.pos(pos)
-            if numeric or not isinstance(v, str):
+            if device is None and param == "pan":
+                v = _pan_value(v, notes)
+            elif device is not None and numeric:
+                v = _check_builtin(dev, {param: v})[param]
+            elif numeric or not isinstance(v, str):
                 v = float(v)
             lane = [pt for pt in lane if abs(pt[0] - b) > 1e-6] + [[b, v]]
         if lane:
@@ -1022,7 +1509,8 @@ def automation(track: str, param: str = "volume_db", points: list | None = None,
             lanes.pop(param, None)
         if device is not None:
             who["device"] = _fx_label(p, dev)
-    return {**who, param: [[p.fmt_pos(b), v] for b, v in lanes.get(param, [])]}
+    return {**who, param: [[p.fmt_pos(b), v] for b, v in lanes.get(param, [])],
+            **({"notes": sorted(set(notes))} if notes else {})}
 
 
 # ---- writing notes --------------------------------------------------------------------------------------------------
@@ -1125,12 +1613,13 @@ def drums(track: str, grid: dict, at=0, bars: int = 1, project: str | None = Non
 
 
 def cc(track: str, controller, start, end=None, from_value: float | None = None, to_value: float | None = None,
-       points: list | None = None, shape: str = "linear", resolution: float = 0.25, project: str | None = None,
+       points: list | None = None, shape: str = "linear", resolution: float | None = None, project: str | None = None,
        mode: str = "replace") -> dict:
     """Expression curves. controller: 1 (mod/dynamics), 11 (expression), 7, 64 (sustain) ... or "bend" (-1..1).
 
     Ramp: start/end + from_value/to_value with shape linear | exp | log | swell (up then back down).
-    Points: [[pos, value], ...]. mode=replace clears this controller in [start, end) first.
+    Points: [[pos, value], ...], each held until the next. mode=replace clears this controller in [start, end) first.
+    resolution: beats between a ramp's points (default 0.25; a bend gets enough of them to be heard as a slide).
     """
     lane = "bend" if str(controller).lower() in ("bend", "pitchbend", "pb") else str(int(controller))
     with _Edit(project) as p:
@@ -1141,7 +1630,9 @@ def cc(track: str, controller, start, end=None, from_value: float | None = None,
             pts = [(p.pos(a), float(v)) for a, v in points]
         if end is not None and from_value is not None and to_value is not None:
             e = p.pos(end)
-            steps = max(1, int(round((e - s) / resolution)))
+            steps = max(1, int(round((e - s) / (resolution or 0.25))))
+            if lane == "bend" and not resolution:  # about 5 cents a step, on a sound that bends two semitones
+                steps = max(steps, math.ceil(abs(to_value - from_value) * (80 if shape == "swell" else 40)))
             for i in range(steps + 1):
                 x = i / steps
                 f = {"linear": x, "exp": x * x, "log": x ** 0.5, "swell": 1 - abs(2 * x - 1)}.get(shape)
@@ -1170,7 +1661,7 @@ def notes_read(track: str | None = None, start=None, end=None, project: str | No
     """
     p = load(project)
     s = p.pos(start) if start is not None else None
-    e = p.pos(end) if end is not None else None
+    e = _end_bar(p, end) if end is not None else None
     flats = theory.Key(p.key).flats
     out = []
     for t in ([p.track(track)] if track else p.tracks):
@@ -1268,56 +1759,166 @@ def notes_edit(track: str, op: str, start=None, end=None, low=None, high=None, p
 
 # ---- clips & arrangement -------------------------------------------------------------------------------------------
 
-def clip_edit(clip: str, op: str, project: str | None = None, to=None, track: str | None = None,
-              times: int = 1, length=None, at=None, name: str | None = None, bpm=None, pitch=None) -> dict:
-    """ops: move(to[, track]) | copy(to[, track]) | duplicate(times) | resize(length) | split(at) | delete |
-    rename(name) | mute | unmute | stretch(bpm, pitch) (audio: bpm = source tempo to follow the project's
-    tempo, 0 = stop; pitch = semitones)"""
+def clip_edit(clip, op: str, project: str | None = None, to=None, track: str | None = None,
+              times: int = 1, length=None, at=None, name: str | None = None, bpm=None, pitch=None,
+              by=None, rows=None, grid=None, strength=1.0, swing=0.0, ends=False, notes=None,
+              sensitivity=0.5, fade_in=None, fade_out=None, gain_db=None, markers=None) -> dict:
+    """clip: an id or a list of ids (one undo step). ops: move/copy(to | by beats, track | rows) |
+    duplicate(times) | resize(length) | split(at) | trim(at = new left edge) | glue | delete | rename(name) |
+    mute | unmute | quantize(grid, strength, swing, ends, notes; audio: hit markers moved to the grid, the audio
+    stretched between them) | warp(markers = [[file second, beat in clip], ...] | [] clears | "hits" finds them) |
+    slice(sensitivity) | fade(fade_in, fade_out s) | gain(gain_db) | stretch(bpm, pitch)"""
+    kw = dict(to=to, track=track, times=times, length=length, at=at, name=name, bpm=bpm, pitch=pitch, by=by,
+              rows=rows, grid=grid, strength=strength, swing=swing, ends=ends, notes=notes, markers=markers,
+              sensitivity=sensitivity, fade_in=fade_in, fade_out=fade_out, gain_db=gain_db)
     with _Edit(project) as p:
+        if isinstance(clip, (list, tuple)):
+            return _clip_edit_many(p, [str(x) for x in clip], op, kw)
         t, c = p.clip(clip)
-        res: dict = {"clip": c.id}
-        if op == "move":
-            if to is not None:
-                c.start = p.pos(to)
-            if track:
-                t.clips.remove(c)
-                p.track(track).clips.append(c)
-        elif op in ("copy", "duplicate"):
-            made = []
-            dest = p.track(track) if track else t
-            for i in range(int(times) if op == "duplicate" else 1):
-                n = Clip.from_json(c.to_json())
-                n.id = p.new_id("c")
-                n.start = c.start + c.length * (i + 1) if op == "duplicate" else p.pos(to)
-                dest.clips.append(n)
-                made.append({"clip": n.id, "start": p.fmt_pos(n.start)})
-            res["created"] = made
-        elif op == "resize":
-            c.length = p.dur(length)
-        elif op == "split":
-            res["created"] = tracking.split_clip(p, t, c, p.pos(at)).id
-        elif op == "delete":
-            t.clips.remove(c)
-        elif op == "rename":
-            c.name = name or c.name
-        elif op in ("mute", "unmute"):
-            c.muted = op == "mute"
-        elif op == "stretch":
+        if op == "glue":
+            o = clipedit.next_clip(t, c)
+            if o is None:
+                raise ValueError("glue: no clip after this one on its track")
+            kept, gone = clipedit.glue(p, [(t, c), (t, o)])
+            return {"clip": kept.id, "removed": [g.id for g in gone], "length_beats": round(kept.length, 3)}
+        return _clip_op(p, t, c, op, kw, single=True)
+
+
+def _clip_edit_many(p: Project, refs: list[str], op: str, kw: dict) -> dict:
+    pairs, seen = [], set()
+    for r in refs:
+        t, c = p.clip(r)
+        if c.id not in seen:
+            seen.add(c.id)
+            pairs.append((t, c))
+    if not pairs:
+        raise ValueError("no clips given")
+    out: dict = {"clips": [], "created": [], "removed": []}
+    if op == "glue":
+        kept, gone = clipedit.glue(p, pairs)
+        out.update(clips=[kept.id], removed=[g.id for g in gone])
+        return out
+    if op in ("move", "copy") and kw["to"] is not None:  # the group keeps its shape: the earliest lands on `to`
+        kw = {**kw, "by": p.pos(kw["to"]) - min(c.start for _, c in pairs) + float(kw["by"] or 0), "to": None}
+    last = None
+    for t, c in pairs:
+        if not any(c in tt.clips for tt in p.tracks):  # removed by an earlier step (e.g. glued away)
+            continue
+        try:
+            r = _clip_op(p, t, c, op, kw, single=False)
+        except clipedit.Skip as e:
+            last = e
+            continue
+        out["clips"].append(c.id)
+        out["created"] += r.pop("created", [])
+        out["removed"] += r.pop("removed", [])
+        for k, v in r.items():
+            if isinstance(v, bool):
+                out[k] = out.get(k, False) or v
+            elif isinstance(v, (int, float)) and k in ("hits", "moved", "markers", "on_grid"):
+                out[k] = out.get(k, 0) + v
+            else:
+                out.setdefault(k, {})
+                if isinstance(out[k], dict):
+                    out[k][c.id] = v
+    if not out["clips"]:
+        raise ValueError(f"{op} applied to none of the clips: {last}" if last else f"{op} applied to none of the clips")
+    return out
+
+
+def _clip_op(p: Project, t, c: Clip, op: str, kw: dict, single: bool) -> dict:
+    """One op on one clip. single=True keeps clip_edit's long-standing answer shapes; else ids in created/removed."""
+    res: dict = {"clip": c.id} if single else {}
+    by = float(kw["by"] or 0)
+    if op in ("move", "copy") and kw["to"] is not None:
+        by += p.pos(kw["to"]) - c.start
+    if op == "move":
+        clipedit.move(p, t, c, by, kw["track"], kw["rows"])
+    elif op == "copy":
+        n = clipedit.copy(p, t, c, by, kw["track"], kw["rows"])
+        res["created"] = [{"clip": n.id, "start": p.fmt_pos(n.start)}] if single else [n.id]
+    elif op == "duplicate":
+        made = []
+        for i in range(int(kw["times"])):
+            n = Clip.from_json(c.to_json())
+            n.id = p.new_id("c")
+            n.start = c.start + c.length * (i + 1)
+            t.clips.append(n)
+            made.append({"clip": n.id, "start": p.fmt_pos(n.start)} if single else n.id)
+        res["created"] = made
+    elif op == "resize":
+        n = p.dur(kw["length"])
+        if n <= 0:
+            raise ValueError("length must be > 0 beats")
+        warp.cut_end(p, c, n)
+        c.length = n
+    elif op == "split":
+        a = p.pos(kw["at"])
+        if not c.start < a < c.end:
+            raise clipedit.Skip("split point must be inside the clip")
+        n = tracking.split_clip(p, t, c, a)
+        res["created"] = n.id if single else [n.id]
+    elif op == "trim":
+        if kw["at"] is None:
+            raise ValueError("trim needs at (the new left edge)")
+        res.update(clipedit.trim(p, t, c, p.pos(kw["at"])))
+    elif op == "delete":
+        t.clips.remove(c)
+        if not single:
+            res["removed"] = [c.id]
+    elif op == "rename":
+        c.name = kw["name"] or c.name
+    elif op in ("mute", "unmute"):
+        c.muted = op == "mute"
+    elif op in ("quantize", "slice"):
+        grid = p.dur(kw["grid"]) if kw["grid"] is not None else 0.25
+        if grid <= 0:
+            raise ValueError("grid must be > 0 beats")
+        strength = min(1.0, max(0.0, float(kw["strength"])))
+        swing = min(1.0, max(0.0, float(kw["swing"] or 0)))
+        if op == "slice":
             if c.kind != "audio":
-                raise ValueError("stretch is for audio clips (bpm = the tempo the audio was played at, pitch = "
-                                 "semitones)")
-            if bpm is None and pitch is None:
-                raise ValueError("stretch needs bpm (the tempo the audio was played at, 0 = stop following the "
-                                 "tempo) and/or pitch (semitones, -24..24)")
-            new_bpm, new_pitch = _stretch_args(c.bpm if bpm is None else bpm, c.pitch if pitch is None else pitch)
-            if new_bpm != c.bpm:  # keep the same stretch of source audio: its length in beats changes
-                tm = p.tempo_map()
-                secs = c.length * 60 / c.bpm if c.bpm else tm.sec(c.end) - tm.sec(c.start)
-                c.length = secs * new_bpm / 60 if new_bpm else tm.beat(tm.sec(c.start) + secs) - c.start
-            c.bpm, c.pitch = new_bpm, new_pitch
-            res.update(bpm=c.bpm, pitch=c.pitch, length_beats=round(c.length, 3))
+                raise clipedit.Skip("slice is for audio clips")
+            sl, n = clipedit.slice_clip(p, t, c, float(kw["sensitivity"]))
+            res.update(hits=n, created=[s.id for s in sl[1:]])
+        elif c.kind == "midi":
+            res["moved"] = clipedit.quantize_midi(c, grid, strength, swing, bool(kw["ends"]), kw["notes"])
         else:
-            raise ValueError(f"Unknown clip op {op!r}")
+            res.update(warp.quantize(p, c, grid, strength, swing, float(kw["sensitivity"])))
+    elif op == "warp":
+        if c.kind != "audio":
+            raise clipedit.Skip("hit markers are for audio clips")
+        m = kw["markers"]
+        if m == "hits":
+            res.update(warp.detect(p, c, float(kw["sensitivity"])))
+        elif isinstance(m, (list, tuple)):
+            c.warp = warp.clean(c, m)
+            res["markers"] = len(c.warp)
+        else:
+            raise ValueError('warp needs markers: [[file second, beat in the clip], ...], [] to clear, or "hits"')
+    elif op == "fade":
+        res.update(clipedit.fade(p, c, kw["fade_in"], kw["fade_out"]))
+    elif op == "gain":
+        res.update(clipedit.gain(c, kw["gain_db"]))
+    elif op == "stretch":
+        bpm, pitch = kw["bpm"], kw["pitch"]
+        if c.kind != "audio":
+            raise clipedit.Skip("stretch is for audio clips (bpm = the tempo the audio was played at, pitch = "
+                                "semitones)")
+        if bpm is None and pitch is None:
+            raise ValueError("stretch needs bpm (the tempo the audio was played at, 0 = stop following the "
+                             "tempo) and/or pitch (semitones, -24..24)")
+        new_bpm, new_pitch = _stretch_args(c.bpm if bpm is None else bpm, c.pitch if pitch is None else pitch)
+        if new_bpm != c.bpm:  # keep the same stretch of source audio: its length in beats changes
+            tm = p.tempo_map()
+            secs = c.length * 60 / c.bpm if c.bpm else tm.sec(c.end) - tm.sec(c.start)
+            n = secs * new_bpm / 60 if new_bpm else tm.beat(tm.sec(c.start) + secs) - c.start
+            warp.rebpm(p, c, new_bpm, n)
+            c.length = n
+        c.bpm, c.pitch = new_bpm, new_pitch
+        res.update(bpm=c.bpm, pitch=c.pitch, length_beats=round(c.length, 3))
+    else:
+        raise ValueError(f"Unknown clip op {op!r}")
     return res
 
 
@@ -1696,7 +2297,8 @@ def library_status() -> dict:
         "vst3_effects": fx,
         "patches": [{"id": m["id"], "name": m["name"], "plugin": m["plugin"], "tags": m.get("tags", [])} for m in patches],
         "sfz_instruments": len(sfz),
-        "builtin_synths": list(synths.SYNTHS),
+        "builtin_synths": [s for s in synths.SYNTHS if s != "drums"],
+        "drum_kits": [k["id"] for k in drumkits.kits()],
         "builtin_effects": list(synths.FX),
         "eq_engines": {k: ("built-in" if not v else v if eqmap.plugin_entry(k) else f"{v} (not installed)")
                        for k, v in eqmap.ENGINES.items()},
@@ -1721,7 +2323,25 @@ def plugins_scan(force: bool = False, retry_failed: bool = False) -> dict:
 def plugin_params(device: str, query: str | None = None, limit: int = 120) -> dict:
     """Parameters of a VST3 plugin (or a patch: 'patch:<id>') with current values and display text."""
     dev = parse_device(device, instrument=False)
-    spec = engine.resolve_device(dev, Project("tmp"), False)
+    return _params_of(engine.resolve_device(dev, Project("tmp"), False), query, limit)
+
+
+def device_params(track: str, slot: str | int, project: str | None = None, query: str | None = None,
+                  limit: int = 5000) -> dict:
+    """A plugin's parameters as one device of the project has them: its own saved state and settings applied, so
+    each text is what that device shows. slot: "inst" or the effect's place in the chain."""
+    p = load(project)
+    if str(slot) == "inst":
+        dev, inst = p.track(track).instrument, True
+    else:
+        dev, inst = _fx_at(_fx_chain(p, track), track, int(slot)), False
+    if dev is None or dev.type != "vst3":
+        raise ValueError("not a plugin")
+    spec = engine.resolve_device(Device(**{**dev.__dict__, "bypass": False, "automation": {}}), p, inst)
+    return _params_of(spec, query, limit)
+
+
+def _params_of(spec: dict, query: str | None, limit: int) -> dict:
     config.HOME.mkdir(parents=True, exist_ok=True)
     jf = config.HOME / f".params_{os.getpid()}.json"
     jf.write_text(json.dumps({"device": spec, "query": query, "limit": limit}), encoding="utf-8")
@@ -1782,8 +2402,60 @@ def patch_delete(patch_id: str) -> dict:
     return {"deleted": patch_id}
 
 
-def synths_list() -> dict:
-    return synths.catalog()
+def synths_list(old: bool = False) -> dict:
+    return synths.catalog(bool(old))
+
+
+# ---- drum kits (drumkits.py) ----
+
+def drum_kits(kit: str | None = None, piece: str | None = None, track: str | None = None, save: str | None = None,
+              delete: str | None = None, project: str | None = None) -> dict:
+    """The built-in drum kits and sounds. Nothing given: every kit by style. kit / track: what each slot plays.
+    piece: the sounds there are for it. track + save: keep that track's kit as one of your own."""
+    if delete:
+        return drumkits.delete(delete)
+    if piece:
+        by: dict[str, dict] = {}
+        for s in drumkits.sounds(piece):
+            by.setdefault(s["family"], {})[s["id"]] = s["about"]
+        return {"piece": piece, "sounds": by}
+    if track or save:
+        t = load(project).track(track) if track else None
+        if t is None or t.instrument is None or t.instrument.type != "kit":
+            raise ValueError("name a track that plays a kit:<name> instrument")
+        if save:
+            return {"saved": drumkits.save(save, t.instrument.name, t.instrument.params)}
+        kit, params = t.instrument.name, t.instrument.params
+    elif kit:
+        params = {}
+    else:
+        styles: dict[str, dict] = {}
+        for k in drumkits.kits():
+            styles.setdefault(k["style"], {})[k["id"]] = k["about"]
+        return {"kits": styles, "pieces": list(drumkits.SLOTS), "dials": {k: v[3] for k, v in drumkits.DIALS.items()}}
+    rows = drumkits.layout(kit, params)
+    return {"kit": kit, "slots": {r["slot"]: r["sound"] or "off" for r in rows}, **({"changed": params} if params else {})}
+
+
+def drum_catalog() -> dict:
+    """Everything the kit picker shows: kits, sounds, slots and dials."""
+    kits = [{**k, "pieces": {r["slot"]: r["sound"] for r in drumkits.layout(k["id"])}} for k in drumkits.kits()]
+    return {"kits": kits, "sounds": drumkits.sounds(), "default": drumbook.DEFAULT_KIT,
+            "slots": [{"slot": k, "label": v[0], "piece": v[2], "notes": list(v[1])} for k, v in drumkits.SLOTS.items()],
+            "dials": [{"id": k, "min": v[0], "max": v[1], "default": v[2], "about": v[3]} for k, v in drumkits.DIALS.items()]}
+
+
+def drum_layout(kit: str, params: dict | None = None) -> dict:
+    """What each slot of a kit plays with a track's settings over it."""
+    return {"slots": drumkits.layout(kit, params)}
+
+
+def drum_save(name: str, kit: str, params: dict | None = None) -> dict:
+    return drumkits.save(name, kit, params)
+
+
+def drum_delete(name: str) -> dict:
+    return drumkits.delete(name)
 
 
 def sfz_list(query: str | None = None) -> dict:
@@ -1831,6 +2503,8 @@ def audition(instrument, phrase: str = "auto", out: str | None = None, tempo: fl
         "bass": "C2:q!100 C2:e C3 G2:q E2 | F2:q F2:e F3 C2:q G2 | C2:w",
         "drums": "C2:q!100 F#2:e F#2 D2:q F#2 | C2:e C2 F#2:e A#2 D2:q C#3",
     }
+    if phrase == "auto" and dev.type in ("kit", "drum"):
+        phrase = "drums" if dev.type == "kit" else "bass"
     if phrase == "auto":
         lo_hi = None
         if dev.patch:
@@ -1886,6 +2560,71 @@ def _takes_left_out(path: Path, rep: dict) -> None:
         f"discard {'each' if n != 1 else 'it'} first, or leave {'them' if n != 1 else 'it'} out on purpose.")
 
 
+def _brief_seconds(p: Project, v) -> tuple[float, float] | None:
+    """The length a brief asks for as a (shortest, longest) span in seconds: "about 2 minutes", "1:30", "60-90 s",
+    "32 bars", 90. A single value gets 15% either way. None when it says no length."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) * 0.85, float(v) * 1.15
+    s = str(v or "").lower()
+    unit = {"min": 60.0, "sec": 1.0, "s": 1.0, "bar": p.tempo_map().sec(p.beats_per_bar)}
+    u = r"(min|sec|s\b|bar)"
+    m = re.search(r"(\d+):([0-5]\d)", s)
+    if m:
+        x = int(m.group(1)) * 60 + int(m.group(2))
+        return x * 0.85, x * 1.15
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|to|–)\s*(\d+(?:\.\d+)?)\s*" + u, s)
+    if m:
+        k = unit[m.group(3)]
+        return float(m.group(1)) * k * 0.95, float(m.group(2)) * k * 1.05
+    m = re.search(r"(\d+(?:\.\d+)?)\s*" + u, s)
+    if m:
+        x = float(m.group(1)) * unit[m.group(2)]
+        return x * 0.85, x * 1.15
+    return None
+
+
+def _delivery(p: Project, r, rep: dict) -> dict:
+    """Checks an export of the session against what was asked for: length, loop, every part present, left/right
+    balance, a one-shot's tail dying away, the loop seam. Warnings only: the caller decides."""
+    import numpy as np
+    out: list[str] = []
+    looped = any(str(f).endswith(".loop.json") for f in rep.get("files", []))
+    tm = p.tempo_map()
+    secs = tm.sec(p.loop["end"]) - tm.sec(p.loop["start"]) if p.loop and looped else tm.sec(p.end)
+    want = _brief_seconds(p, p.brief.get("length")) if p.brief.get("length") is not None else None
+    if want and not want[0] <= secs <= want[1]:
+        out.append(f"length {secs:.0f} s{' (the loop)' if looped else ''}; the brief asks for "
+                   f"{p.brief.get('length')!s}")
+    said = " ".join(str(v) for k, v in p.brief.items() if k not in ("style", "style2")).lower()
+    if re.search(r"\bloop", said) and not re.search(r"\b(no|not a|don't|not) loop", said) and not looped:
+        out.append("the brief asks for a loop but this export is not looped: project_set(loop=\"1:1-<bar after the "
+                   "last>:1\") and render(loop=\"auto\")")
+    playing = engine.soloed_sources(p)
+    pre = getattr(r, "pre", {}) or {}
+    for t in p.tracks:
+        if t.kind == "midi" and not t.mute and t.id in playing and any(c.notes for c in t.clips if not c.muted):
+            a = pre.get(t.id)
+            if a is None or float(np.abs(a).max(initial=0)) < 1e-4:
+                out.append(f"'{t.name}' has notes but is not in the mix")
+    mix = getattr(r, "final", None)
+    if mix is not None and mix.ndim == 2 and mix.shape[0] == 2 and mix.shape[1]:
+        rms = [float(np.sqrt(np.mean(ch ** 2))) for ch in mix]
+        if max(rms) > 1e-5:
+            lr = max(-60.0, min(60.0, 20 * math.log10(max(rms[0], 1e-9) / max(rms[1], 1e-9))))
+            if abs(lr) > 3:
+                out.append(f"left is {abs(lr):.1f} dB {'louder' if lr > 0 else 'quieter'} than right: check the pans")
+        tail = mix[:, -int(0.5 * p.sample_rate):]
+        if not looped and tail.size:
+            t_db = 20 * math.log10(max(float(np.sqrt(np.mean(tail ** 2))), 1e-9))
+            if t_db > -60:
+                out.append(f"the last 0.5 s is still at {t_db:.0f} dB (should be under -60): the end is cut off; "
+                           "check reverb decay, or extend length/tail")
+    seam = rep.get("loop_seam") or {}
+    if looped and seam.get("warning"):
+        out.append("loop seam: " + seam["warning"])
+    return {"ok": not out, **({"warnings": out} if out else {}), "length_s": round(secs, 1)}
+
+
 def render(project: str | None = None, out: str | None = None, format: str = "wav", bits: int = 24,
            loop: str = "auto", normalize: bool = True, stems: bool = False, layers: bool = False,
            midi: bool = False) -> dict:
@@ -1902,12 +2641,16 @@ def render(project: str | None = None, out: str | None = None, format: str = "wa
             raise ValueError("this project has no picture to export with: set one with picture(file=...)")
         out, loop = str(p.path / "renders" / f"{film.stem}.wav"), "off"
     rep = engine.render_project(p, out, format, int(bits), loop, normalize, stems, layers, midi)
-    rep.pop("renderer", None)
+    r = rep.pop("renderer", None)
     if film:
         rep["files"] = [pic.mux(p, rep["files"][0], film)] + list(rep["files"])
     rep["seconds"] = round(time.time() - t0, 1)
     if out and session_root(p.path) == p.path:
         _takes_left_out(p.path, rep)
+        try:
+            rep["delivery"] = _delivery(p, r, rep)
+        except Exception as e:  # noqa: BLE001 - a check that breaks must not lose the export
+            rep["delivery"] = {"ok": False, "warnings": [f"delivery check failed: {e}"]}
     (p.path / "renders").mkdir(exist_ok=True)
     (p.path / "renders" / "last.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
     return rep
@@ -1937,6 +2680,79 @@ def analyze(project: str | None = None, images: bool = True, start=None, end=Non
     return rep
 
 
+def cue_catalog(action: str = "check", soundtrack: str | None = None, cue: str | None = None,
+                plan: dict | None = None, theme: str | None = None, project: str | None = None) -> dict:
+    """List, check or save cues for one soundtrack (defaults to brief.game). Check a plan before composing with
+    key, tempo, meter, palette (roles/device labels), lead, form, rhythm or shape. A score check reads the latter
+    three labels from the brief and measures the notes, opening motif and density from the arrangement.
+    Save registers the accepted session, even from a take. Reuse its cue ID to refresh it. Give variations the same
+    theme to mark intentional similarities. Only shared, available axes contribute to the reported similarity."""
+    if action not in {"list", "check", "save"} or (plan is not None and action != "check"):
+        raise ValueError("Use list, check (optionally with plan), or save")
+    needs_score = action == "save" or (action == "check" and plan is None)
+    p = load(project) if (needs_score or not soundtrack or project) else None
+    if action == "save" and session_root(p.path) != p.path:
+        p = Project.load(session_root(p.path))
+    soundtrack = soundtrack or (p.brief.get("game") if p else None)
+    if not isinstance(soundtrack, str) or not soundtrack.strip():
+        raise ValueError("Pass soundtrack or set brief.game to the soundtrack name")
+    sig = cues.plan_signature(plan) if plan is not None else {}
+    if needs_score:
+        sig = cues.signature(p)
+        if action == "save" and "palette" not in sig and not any(
+            t.kind == "audio" and not t.mute and any(not c.muted for c in t.clips) for t in p.tracks
+        ):
+            raise ValueError("Write or import a cue before registering it")
+    return cues.catalog(soundtrack, action, cue or (session_root(p.path).name if p else ""), sig, theme)
+
+
+def phrasing_report(tracks: list[str] | None = None, start: Any = None, end: Any = None, section: str | None = None,
+                    compare: str | None = None, grid: float = 0.25, project: str | None = None) -> dict:
+    """Measure MIDI articulation, velocity, CC11, sustain and timing against grid (quarter-note beats).
+    Tracks default to unmuted MIDI parts. Gaps and overlaps within 350 ms count, touching within 3 ms.
+    Compare with another project/take, or compare="session" in a take. Deltas are current minus baseline."""
+    if not math.isfinite(grid) or grid <= 0:
+        raise ValueError("grid must be a positive number of beats")
+    p = load(project)
+    s, e = _span(p, start, end, section, through=True)
+    selected = [p.track(ref) for ref in tracks] if tracks else [t for t in p.tracks if t.kind == "midi" and not t.mute]
+    if any(t.kind != "midi" for t in selected):
+        raise ValueError("Phrasing is measured on MIDI tracks")
+    rows = [phrasing.measure(p, t, s, e, grid) for t in selected]
+    result = {"project": p.name, "revision": p.rev, "grid_beats": grid, "tracks": rows}
+    if compare:
+        root = session_root(p.path)
+        if compare == "session":
+            other = Project.load(root)
+        elif Path(compare).name == compare and (root / "takes" / compare / "project.json").is_file():
+            other = Project.load(root / "takes" / compare)
+        else:
+            other = load(compare)
+        baseline_start, baseline_end = _span(other, start, end, section, through=True)
+        same_session = session_root(p.path).resolve() == session_root(other.path).resolve()
+
+        def identity(t):
+            return t.id if same_session else t.name.casefold()
+
+        before = {identity(t): t for t in other.tracks if t.kind == "midi" and (tracks or not t.mute)}
+        if not same_session:
+            names = [t.name.casefold() for t in other.tracks if t.kind == "midi" and (tracks or not t.mute)]
+            current_names = [t.name.casefold() for t in selected]
+            if len(set(current_names)) != len(current_names) or any(names.count(n) > 1 for n in current_names):
+                raise ValueError("Comparing separate projects requires a unique name for each selected MIDI track")
+        for t, row in zip(selected, rows):
+            old = before.pop(identity(t), None)
+            if old is None:
+                row["comparison"] = "added"
+                continue
+            base = phrasing.measure(other, old, baseline_start, baseline_end, grid)
+            row["delta"] = {k: round(v - base[k], 2) for k, v in row.items()
+                            if type(v) in (int, float) and type(base[k]) in (int, float)}
+        result.update(baseline=other.name, baseline_revision=other.rev,
+                      baseline_only=[] if tracks else [t.name for t in before.values()])
+    return result
+
+
 def score(start=None, end=None, section: str | None = None, tracks: list | None = None, check: bool = True,
           project: str | None = None) -> dict:
     """Bar-by-bar text score: the chord on each beat (chord track, else inferred from the notes, marked *) and every
@@ -1946,7 +2762,7 @@ def score(start=None, end=None, section: str | None = None, tracks: list | None 
     bar:beat and a fix.
     Default range: the whole song, at most 32 bars. Drum tracks are left out unless named in `tracks`."""
     p = load(project)
-    s, e = _span(p, start, end, section)
+    s, e = _span(p, start, end, section, through=True)
     song_end = max(p.end, harm.track_end(p))
     if e is None:
         e = min(song_end, s + 32 * p.beats_per_bar)
@@ -1956,6 +2772,29 @@ def score(start=None, end=None, section: str | None = None, tracks: list | None 
     if e < song_end - 1e-9 and end is None and section is None:
         res["more"] = f"showing to {p.fmt_pos(e)} of {p.fmt_pos(song_end)}: pass start/end for the rest"
     return res
+
+
+def _mix_references(p: Project, reference: str | None) -> tuple[list[dict], list[str]]:
+    """What listen() holds the mix against: the recording asked for (a path, or a reference's number or name), else
+    every reference of the brief used for the mix. Also a warning for each one that cannot be read."""
+    rows = [r for r in refs.rows(p) if "mix" in r["use"]]
+    if reference is not None:
+        if refs.known(p, reference):
+            rows = [refs.rows(p)[refs._which(p, reference)]]
+        else:
+            return [{"file": str(reference), "sheet": refs.sheet(p, refs.check(refs.find(p, reference)))}], []
+    out, warns = [], []
+    for r in rows:
+        try:
+            s = refs.sheet(p, r["path"])
+            why = "there is no such file"
+        except (ValueError, OSError) as e:
+            s, why = None, str(e)
+        if s:
+            out.append({"file": r["file"], "sheet": s})
+        else:
+            warns.append(f"the mix was not compared with the reference {r['file']!r}: {why}")
+    return out, warns
 
 
 def listen(project: str | None = None, reference: str | None = None, probe: bool = True,
@@ -1969,14 +2808,15 @@ def listen(project: str | None = None, reference: str | None = None, probe: bool
     p = load(project)
     span = None
     if start is not None or end is not None or section:
-        s, e = _span(p, start, end, section)
+        s, e = _span(p, start, end, section, through=True)
         span = (s, e if e is not None else max(p.end, p.beats_per_bar))
     t0 = time.time()
+    held, missing = _mix_references(p, reference)  # the brief's references anchor every listen
     r = engine.Renderer(p)
     rep = r.run()
-    res = listening.report(p, r, reference=reference, probe=probe,
+    res = listening.report(p, r, references=held, probe=probe,
                            section_bars=int(section_bars) if section_bars else None, tracks=tracks, span=span)
-    res["warnings"] = [w for w in rep["warnings"]] + res["warnings"]
+    res["warnings"] = missing + [w for w in rep["warnings"]] + res["warnings"]
     res["seconds"] = round(time.time() - t0, 1)
     (p.path / "renders").mkdir(exist_ok=True)
     (p.path / "renders" / "listen.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
@@ -1999,7 +2839,9 @@ def scope(project: str | None = None, target: str = "mix", start=None, end=None,
     notes, drums, part, stems, label, marks = None, False, False, None, tgt, []
     where = None
     if as_file:
-        f = Path(tgt) if Path(tgt).is_absolute() or p is None else session_root(p.path) / tgt
+        f = Path(tgt)
+        if p is not None and not f.is_absolute() and (session_root(p.path) / tgt).is_file():
+            f = session_root(p.path) / tgt
         if not f.is_file():
             raise FileNotFoundError(f"no audio file at {f}")
         import soundfile as sf
@@ -2007,7 +2849,7 @@ def scope(project: str | None = None, target: str = "mix", start=None, end=None,
         audio = data[:, :2].T if data.shape[1] > 1 else np.repeat(data.T, 2, axis=0)
         a, b = 0, audio.shape[1]
         if p is not None and (start is not None or end is not None or section):
-            s, e = _span(p, start, end, section)
+            s, e = _span(p, start, end, section, through=True)
             tm = p.tempo_map()
             a, b = int(tm.sec(s) * sr), int(tm.sec(e) * sr) if e is not None else b
         audio = audio[:, a:b]
@@ -2024,7 +2866,8 @@ def scope(project: str | None = None, target: str = "mix", start=None, end=None,
         else:
             cur = analysis.lufs(r.master[:, :music_n], sr)
         gain = 10 ** (max(-30.0, min(30.0, target_lufs - cur)) / 20) if cur > -100 else 1.0
-        s, e = _span(p, start, end, section) if (start is not None or end is not None or section) else (0.0, None)
+        ranged = start is not None or end is not None or section
+        s, e = _span(p, start, end, section, through=True) if ranged else (0.0, None)
         e = song_end if e is None else e
         a, b = int(tm.sec(s) * sr), min(r.master.shape[1], int(tm.sec(e) * sr))
         if tgt.lower() in ("mix", "master"):
@@ -2039,13 +2882,12 @@ def scope(project: str | None = None, target: str = "mix", start=None, end=None,
             if t is None:
                 raise KeyError(f"no track or bus named {tgt!r}: one of {', '.join(t.name for t in p.tracks)}, "
                                f"'mix' or an audio file")
-            sig = r.post.get(t.id)
+            strips = [r.post[x.id] for x in (t, *engine.outputs_of(p, t)) if x.id in r.post]
+            sig = sum(strips[1:], strips[0]) if strips else None  # a split kit is all its pieces
             if sig is None or float(np.abs(sig).max(initial=0)) < 1e-6:
                 raise ValueError(f"'{t.name}' makes no sound in this render (muted, empty or silent)")
             audio = sig[:, a:b] * gain
-            drums = listening._is_drum_track(t, None)
-            feeds = [x for x in p.tracks if x.output == t.id or any(sd.get("to") == t.id for sd in x.sends)]
-            notes = listening.sounding_notes(p, [t] if t.kind == "midi" else feeds, s) or None
+            notes, drums = listening.scope_part(p, t, s)
             part = True
             label = t.name + (" (bus)" if t.kind == "bus" else "")
         off = s
@@ -2064,12 +2906,121 @@ def scope(project: str | None = None, target: str = "mix", start=None, end=None,
     rep, curves = sc.measure(audio, sr, where, notes, drums, part, stems)
     rep = {"target": label, **rep}
     if images:
-        out = (p.path / "renders") if p is not None else Path(tgt).parent
-        out.mkdir(exist_ok=True)
+        out = (p.path if p is not None else config.HOME) / "renders"  # never beside the user's own recording
+        out.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "mix"
         rep["png"] = sc.scope_png(audio, sr, rep, curves, out / f"scope_{safe}.png", label, marks)
     rep["seconds"] = round(time.time() - t0, 1)
     return rep
+
+
+def _version(p: Project, which) -> Project:
+    """Another version of a song to hold `p` against: a revision number of p, "session", a take, a song or folder."""
+    m = re.fullmatch(r"(?:rev(?:ision)?\s*)?(\d+)", str(which).strip().lower())
+    if m:
+        for f in sorted((p.path / "history").glob("*.json"), reverse=True):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if int(d.get("rev", 0)) == int(m[1]):
+                return Project.from_json(d, path=p.path)
+        raise ValueError(f"revision {m[1]} of {p.name} is not in its undo history (it is at {p.rev}, and keeps the "
+                         f"last 100 edits)")
+    root = session_root(p.path)
+    if str(which).strip().lower() in ("session", "."):
+        return Project.load(root)
+    take = root / "takes" / Path(str(which).strip().lower()).name
+    return Project.load(take) if (take / "project.json").is_file() else load(str(which))
+
+
+def compare(before, start=None, end=None, section: str | None = None, project: str | None = None) -> dict:
+    """What this version of a song changed against `before` (a song, a take, "session" or one of its own revisions):
+    the notes, every setting, and the sound of both renders - parts, sections, brightness - with what stayed the
+    same. start/end or section: the sound of those bars only."""
+    from . import compare as _cmp
+    p = load(project)
+    old = _version(p, before)
+    if old.path == p.path and old.rev == p.rev:
+        raise ValueError(f"before is the version it is compared with ({p.name}, revision {p.rev}): name an earlier "
+                         f"revision, another song or a take")
+
+    def span(q: Project):
+        if start is None and end is None and not section:
+            return None
+        s, e = _span(q, start, end, section, through=True)
+        return s, e if e is not None else max(q.end, q.beats_per_bar)
+    t0 = time.time()
+    res = _cmp.report(old, p, (span(old), span(p)))
+    res["seconds"] = round(time.time() - t0, 1)
+    return res
+
+
+_AUDIO_EXT = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff"}
+
+
+def _hear_render(p: Project, span: tuple[float, float | None] | None) -> tuple[bytes, float]:
+    """The project's mix over a span of beats, at the loudness listen() judges it at, as a short WAV."""
+    from . import hear as _h
+    r = engine.Renderer(p)
+    r.run()
+    sr, tm = r.sr, r.tm
+    music_n = min(r.master.shape[1], int(round(tm.sec(max(p.end, p.beats_per_bar)) * sr)))
+    cur = analysis.lufs(r.master[:, :music_n], sr)
+    gain_db = max(-30.0, min(30.0, float(p.master.get("target_lufs", -16.0)) - cur)) if cur > -100 else 0.0
+    s = tm.sec(span[0]) if span else 0.0
+    e = tm.sec(span[1]) if span and span[1] is not None else music_n / sr
+    return _h.clip_wav(r.master, sr, s, e, gain_db)
+
+
+def hear(question: str, start=None, end=None, section: str | None = None, compare: list | None = None,
+         file: str | None = None, votes: int = 1, project: str | None = None) -> dict:
+    """Ask a listening model (config "ears") about the rendered audio: brief fit, generic risk, problems with
+    times, an answer to `question`. compare: takes ("tk2", "session") or audio files heard as versions B, C...
+    over the same bars, for an A/B verdict. file: hear that recording instead of the project."""
+    from . import hear as _h
+    p = load(project) if (project or not file or _default_project) else None
+    span = None
+    if p is not None and (start is not None or end is not None or section):
+        span = _span(p, start, end, section, through=True)
+    clips: list[tuple[str, bytes]] = []
+    lengths = []
+    if file:
+        wav, secs = _h.clip_wav(*_h.read_audio(file))
+        clips.append(("A", wav))
+        lengths.append(secs)
+    else:
+        wav, secs = _hear_render(p, span)
+        clips.append(("A", wav))
+        lengths.append(secs)
+    for i, other in enumerate(compare or []):
+        lbl = chr(ord("B") + i)
+        f = Path(str(other))
+        if f.suffix.lower() in _AUDIO_EXT and f.exists():
+            a, sr = _h.read_audio(f)
+            wav, secs = _h.clip_wav(a, sr, 0.0, lengths[0])
+        else:
+            if p is not None and str(other).strip().lower() in ("session", "."):
+                other = session_root(p.path)  # also when no crew tool context names a default project
+            wav, secs = _hear_render(load(str(other)), span)
+        clips.append((lbl, wav))
+        lengths.append(secs)
+    context = ""
+    if p is not None and not file:
+        parts = [f"{t.name}" + (f" ({t.role})" if t.role and t.role.lower() not in t.name.lower() else "")
+                 for t in p.tracks if t.kind != "bus" and not t.mute]
+        where = f"bars {p.fmt_pos(span[0])} to {p.fmt_pos(span[1])}" if span and span[1] is not None else "the whole cue"
+        context = f"Clip: {where}, {lengths[0]:.0f} s. Parts: {', '.join(parts)}." if parts else ""
+    res = _h.ask(question, clips, p.brief if p is not None else None, context, votes)
+    res["clips"] = {lbl: s for (lbl, _), s in zip(clips, lengths)}
+    if compare:
+        res["versions"] = {"A": "this project" if not file else file,
+                           **{chr(ord("B") + i): str(c) for i, c in enumerate(compare)}}
+    res["blind_spots"] = _h.BLIND_SPOTS
+    if p is not None:
+        (p.path / "renders").mkdir(exist_ok=True)
+        (p.path / "renders" / "hear.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    return res
 
 
 def play(file: str | None = None, project: str | None = None) -> dict:
@@ -2082,6 +3033,16 @@ def play(file: str | None = None, project: str | None = None) -> dict:
         file = json.loads(last.read_text(encoding="utf-8"))["files"][0]
     os.startfile(file)  # noqa: S606 - user-requested playback of a local render
     return {"playing": file}
+
+
+def reveal(file: str, project: str | None = None) -> dict:
+    """Show a file of the session (an export, a render) selected in its folder, for the user."""
+    root = session_root(load(project).path).resolve()
+    f = Path(file).resolve()
+    if root not in f.parents or not f.exists():
+        raise FileNotFoundError(f"Not a file of this session: {file}")
+    subprocess.Popen(["explorer", f"/select,{f}"])  # noqa: S603,S607 - the user's own file manager
+    return {"shown": str(f)}
 
 
 # ---- editor-only helpers (used by the web UI) -------------------------------------------------------------------
@@ -2110,7 +3071,9 @@ def clip_set(clip: str, notes: list | None = None, start=None, length=None, name
         if start is not None:
             c.start = max(0.0, p.pos(start))
         if length is not None:
-            c.length = max(0.25, p.dur(length))
+            n = max(0.25, p.dur(length))
+            warp.cut_end(p, c, n)
+            c.length = n
         if name is not None:
             c.name = name
         if muted is not None:
@@ -2141,3 +3104,37 @@ def cleanup(project: str | None = None, dry_run: bool = False) -> dict:
     """Delete the session's cached renders that neither the session nor an open/handed-in take would use."""
     from . import cleanup as _cleanup
     return _cleanup.cleanup(_path(project), dry_run=bool(dry_run))
+
+
+def guitar_tab(tracks: list | None = None, tuning="standard", capo: int = 0, combine: bool = False,
+               octaves: dict | None = None, text: bool = False, project: str | None = None) -> dict:
+    """Guitar or bass tab for MIDI tracks: a string and fret per note, placed for a playable hand (tab.fret).
+    tracks: ids or names (None: every MIDI track); combine: all of them as one part played together;
+    octaves: {track id: whole-part octave shift} (missing: the shift that fits). text: also a plain-text tab."""
+    from . import tab as _tab
+    p = load(project)
+    ts = [p.track(r) for r in tracks] if tracks else [t for t in p.tracks if t.kind == "midi"]
+    octaves = octaves or {}
+
+    def notes_of(t):
+        out = []
+        for c in t.clips:
+            if c.kind != "midi" or c.muted:
+                continue
+            for n in c.notes:
+                if n.start < c.length - 1e-9:
+                    out.append((n.pitch, c.start + n.start, min(n.dur, c.length - n.start)))
+        return out
+
+    groups = [("combined", "+".join(t.name for t in ts), [n for t in ts for n in notes_of(t)])] if combine and ts \
+        else [(t.id, t.name, notes_of(t)) for t in ts]
+    parts = []
+    for tid, name, notes in groups:
+        oc = octaves.get(tid)
+        parts.append({"track": tid, "name": name, **_tab.fret(notes, tuning, int(capo), None if oc is None else int(oc))})
+    out = {"parts": parts, "tunings": {k: v[0] for k, v in _tab.TUNINGS.items()},
+           "labels": [_tab._pitch_name(o) for o in _tab.strings_of(tuning)]}
+    if text:
+        chords = [(e["at"], e["chord"]) for e in sorted(p.chord_track, key=lambda e: e["at"]) if e.get("chord")]
+        out["text"] = _tab.ascii_tab(parts, p.beats_per_bar, tuning, int(capo), title=p.name, chords=chords)
+    return out

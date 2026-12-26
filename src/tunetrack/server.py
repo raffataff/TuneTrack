@@ -26,16 +26,17 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import api, bench, config, gear, livehost, picture as pic, review, signoff, studio, styles, takes, tracking
-from .crew import detect, host, scorecard
+from . import api, bench, config, drumkits, gear, livehost, picture as pic, reference, review, signoff, studio, styles, takes, tracking
+from .crew import detect, host, scorecard, usage
 
 PORT = 7373
 WEB = Path(__file__).parent / "web"
 # Only what the editor UI uses. Imports, patch deletion, opening files/apps etc. stay agent/CLI-only.
 CALLABLE = {
-    "audition", "automation", "cleanup", "clip_create", "clip_edit", "clip_set", "comp", "fx_add", "fx_remove", "fx_update",
-    "harmony", "hits", "library_status", "markers", "patch_capture", "picture", "plugin_params", "preview", "project_list",
-    "project_new", "project_open", "project_set", "redo", "render", "sfz_list", "synths_list", "tempo_fit",
+    "audition", "automation", "cleanup", "clip_create", "clip_edit", "clip_set", "comp",
+    "drum_catalog", "drum_delete", "drum_layout", "drum_save", "fx_add", "fx_move", "fx_remove", "fx_update",
+    "guitar_tab", "harmony", "hits", "library_status", "markers", "mix_copy", "mix_scene", "patch_capture", "picture", "plugin_params", "preview", "project_list",
+    "project_new", "project_open", "project_set", "redo", "reference", "render", "reveal", "sfz_list", "synths_list", "tempo_fit",
     "track_add", "track_duplicate", "track_move", "track_remove", "track_update", "undo",
 }
 
@@ -43,6 +44,14 @@ CALLABLE = {
 def crew_detect(refresh: bool = False) -> dict:
     """The agent CLIs on this computer and the models each offers (what can sit in a seat)."""
     return detect.detect(refresh=bool(refresh))
+
+
+def crew_usage() -> dict:
+    """Each agent app's 5-hour and weekly limits, as it last reported them, and what the open project's agent runs
+    used so far (project: tokens in/out and dollars, per agent app; None with no project open)."""
+    cur = _current()
+    return {**usage.usage([str(cur)] if cur else None),
+            "project": scorecard.crew_tokens(str(cur)) if cur else None}
 
 
 def studio_view() -> dict:
@@ -106,9 +115,32 @@ def live_mix(changes: list, take: str | None = None) -> dict:
     return livehost.mix(_live_path(take), changes)
 
 
+def live_monitor(dim: bool | None = None, mono: bool | None = None, db: float | None = None) -> dict:
+    """The control room (dim, mono, listening level): what the speakers get on LIVE, never the mix or a render."""
+    return livehost.monitor(dim, mono, db)
+
+
 def live_window(track: str, slot: str | int = "inst", take: str | None = None) -> dict:
     """Open a hosted plugin's own window on this computer (slot: "inst" or the effect's number, 0 = first)."""
     return livehost.window(_live_path(take), track, slot)
+
+
+def fx_params(track: str, slot: str | int, take: str | None = None, query: str | None = None) -> dict:
+    """A plugin's settings with the text each shows: from the live engine while it plays this project (what was
+    set in the plugin's window included), else from a worker that loads the device as the project has it."""
+    path = _live_path(take)
+    got = livehost.params(path, track, slot, query)
+    if got is not None:
+        return {"params": got.get("params") or [], "total": got.get("total", 0), "live": True}
+    return {**api.device_params(track, slot, project=str(path), query=query), "live": False}
+
+
+def live_param_text(track: str, slot: str | int, name: str, value: float | None = None, text: str | None = None,
+                    take: str | None = None) -> dict:
+    """What a plugin setting shows at a 0..1 value ({text}), or the value that shows a typed text ({value, text,
+    note}), asked of the live engine. {"live": False} when the engine does not play this project."""
+    got = livehost.param_text(_live_path(take), track, slot, name, value, text)
+    return {"live": False} if got is None else {**{k: got.get(k) for k in ("text", "value", "note") if k in got}, "live": True}
 
 
 def live_inputs(take: str | None = None) -> dict:
@@ -159,8 +191,29 @@ def live_record_stop() -> dict:
 
 
 def live_off() -> dict:
-    """Shut the live engine down and give the audio interface back."""
-    return livehost.off()
+    """Give the audio interface back. The engine stays loaded (unless the config's live_keep_warm is false), so
+    turning LIVE on again only reopens the interface."""
+    return livehost.off(keep=livehost.keep_warm())
+
+
+def live_warm(take: str | None = None) -> dict:
+    """Load what the Desk shows on the engine in the background, without taking the audio device, so the first
+    play does not wait for every plugin to load."""
+    return livehost.warm(_live_path(take) if _current() else None)
+
+
+def _warm_follow(srv, every: float = 2.0) -> None:
+    """Keep the engine warm on the open project: at start-up and whenever another project opens."""
+    last = None
+    while not srv.should_exit:
+        try:
+            cur = _current()
+            if cur is not None and cur != last:
+                last = cur
+                livehost.warm(cur)
+        except Exception:  # noqa: BLE001 - warming is a nicety; the first play loads anyway
+            pass
+        time.sleep(every)
 
 
 def live_state() -> dict:
@@ -244,15 +297,16 @@ STUDIO = {f.__name__: f for f in (
     studio.studio_status, studio.board, studio.seat_assign, studio.task_add, studio.task_update, studio.task_list,
     studio.message_send, studio.inbox, studio.attention_list, studio.attention_resolve, studio.events,
     takes.take_list, takes.take_diff, takes.take_accept, takes.take_reject, takes.take_discard,
-    takes.take_audition, takes.take_submit, takes.take_sync, take_cut, host.crew_start, host.crew_stop, host.crew_state, host.seat_hold, crew_detect,
+    takes.take_audition, takes.take_submit, takes.take_sync, take_cut, host.crew_start, host.crew_stop, host.crew_state, host.seat_hold, crew_detect, crew_usage,
     studio_view, bench.seat_bench, studio.report_list, studio.report_read, review.review_draft, review.review_send,
     review.review_check, review.final_status,
     scorecard.crew_scorecard, scorecard.crew_review, scorecard.crew_history, scorecard.crew_pick,
-    live_play, live_stop, live_seek, live_loop, live_window, live_off, live_state,
+    live_play, live_stop, live_seek, live_loop, live_window, live_off, live_warm, live_state, fx_params, live_param_text,
     live_inputs, live_arm, live_click, live_keys, live_record, live_record_stop, live_devices, live_device,
-    live_guide, live_mix, ui_prefs, font_list,
+    live_guide, live_mix, live_monitor, ui_prefs, font_list,
     gear.catalog, gear.gear_state, gear.gear_seen, gear.gear_folders, gear.gear_rescan, gear_audition,
-    gear_audition_stop, styles.style_list, signoff.seat_signoff, signoff.crew_involve, signoff.away_set,
+    gear_audition_stop, styles.style_list, styles.style_match, signoff.seat_signoff, signoff.crew_involve, signoff.away_set,
+    signoff.your_version, signoff.hand_over, signoff.take_yours,
 )}
 TOKEN = secrets.token_urlsafe(32)
 _HOSTS = {"127.0.0.1", "localhost", "[::1]"}
@@ -296,6 +350,8 @@ class _HostGuard:
 async def index(_req: Request):
     html = (WEB / "index.html").read_text(encoding="utf-8")
     html = html.replace("</head>", f'<meta name="tt-token" content="{TOKEN}">\n</head>', 1)
+    # each script and style by its edit time: a browser that kept the old one asks for the new one after an update
+    html = re.sub(r'"/web/([\w.-]+\.(?:js|css))"', lambda m: f'"/web/{m[1]}?v={bench._mtime(WEB / m[1])}"', html)
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
@@ -389,6 +445,7 @@ async def state(req: Request):
         out["picture"] = None
     out.update(version=v, doc=json.loads((d / "project.json").read_text(encoding="utf-8")),
                last_render=json.loads(last.read_text(encoding="utf-8")) if last.exists() else None,
+               last_render_stale=last.exists() and bench._mtime(d / "project.json") > bench._mtime(last),
                board=studio.board(str(cur)), crew=host.crew_state(str(cur)))
     return JSONResponse(out)
 
@@ -433,9 +490,16 @@ async def call(req: Request):
     def run():
         tok = api.expected_rev.set(int(rev) if rev is not None else None)
         try:
-            return target(**args)
+            out = target(**args)
         finally:
             api.expected_rev.reset(tok)
+        if (fn == "track_update" and ("mute" in args or "solo" in args or "solo_safe" in args)) or fn == "mix_scene":
+            # heard at once on LIVE, not after the watcher's reload
+            try:
+                livehost.audible(Path(args["project"]) if args.get("project") else _current())
+            except Exception:  # noqa: BLE001 - the reload that follows sets the same flags
+                pass
+        return out
 
     try:
         res = await run_in_threadpool(run)
@@ -537,6 +601,23 @@ async def audio(req: Request):
     return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
+async def drum(req: Request):
+    """One hit of a drum, for the kit picker: ?sound=<id>[&variant=open] or ?kit=<id>&slot=<slot>[&note=46]
+    [&params=<the track's settings, JSON>]. Its level (dB) and pan come as headers: the player sets those."""
+    q = req.query_params
+    try:
+        if q.get("sound"):
+            f, d = await run_in_threadpool(drumkits.hit_file, q["sound"], None, q.get("variant", "")), {}
+        else:
+            f, d = await run_in_threadpool(drumkits.slot_file, q.get("kit", ""), json.loads(q.get("params") or "{}"),
+                                           q.get("slot", ""), int(q.get("note") or 0))
+    except (KeyError, ValueError, TypeError, AttributeError) as e:
+        return JSONResponse({"error": str(e.args[0] if e.args else e)}, status_code=400)
+    if f is None:
+        return Response(status_code=204)
+    return FileResponse(f, headers={"Cache-Control": "no-cache", "X-Level": f"{d.get('level', 0):g}", "X-Pan": f"{d.get('pan', 0):g}"})
+
+
 async def peaks(req: Request):
     """An audio file of the open session as the Desk draws it: ?file=<path inside the project, as a clip names
     it>[&take=<id>]. One byte per 1/200 s or so (the X-Peaks-Per-Sec header says exactly): the loudest sample
@@ -559,6 +640,50 @@ async def peaks(req: Request):
             return Response(pk["peaks"], media_type="application/octet-stream",
                             headers={"X-Peaks-Per-Sec": f"{pk['per_sec']:.6f}", "Cache-Control": "no-store"})
     return Response(status_code=404)
+
+
+UPLOAD_MB = 400
+
+
+async def reference_upload(req: Request):
+    """A reference track chosen or dropped on the Brief tab: its bytes, with ?name=, &session= and maybe &take=."""
+    if not hmac.compare_digest(req.headers.get("x-tunetrack-token", ""), TOKEN):
+        return JSONResponse({"error": "missing or bad session token (reload the editor)"}, status_code=403)
+    if not _origin_ok(req):
+        return JSONResponse({"error": "cross-origin request refused"}, status_code=403)
+    q, cur = req.query_params, _current()
+    if not cur or Path(q.get("session", "")).resolve() != cur.resolve():
+        return JSONResponse({"error": "The open project changed; reload the page", "conflict": True}, status_code=409)
+    part = None
+    try:
+        where = _take_dir(cur, q["take"]) if q.get("take") else cur
+        if q.get("take") and takes._meta(where).get("state") not in bench.LIVE:
+            return JSONResponse({"error": f"{where.name} is closed; reload the page", "conflict": True}, status_code=409)
+        p = api.load(str(where))
+        reference.folder(p).mkdir(parents=True, exist_ok=True)
+        part, size = reference.folder(p) / f".{secrets.token_hex(6)}.part", 0
+        with open(part, "wb") as f:
+            async for chunk in req.stream():
+                size += len(chunk)
+                if size > UPLOAD_MB * 1_000_000:
+                    raise ValueError(f"that file is over {UPLOAD_MB} MB")
+                f.write(chunk)
+
+        def keep():
+            before = {r["path"] for r in reference.rows(p)}
+            file = reference.receive(p, q.get("name", ""), part)
+            try:
+                return api.reference(str(file), project=str(where))
+            except Exception:
+                if file not in before:
+                    file.unlink(missing_ok=True)  # it could not be measured: leave nothing behind
+                raise
+        return JSONResponse({"result": await run_in_threadpool(keep)})
+    except Exception as e:  # noqa: BLE001 - surface the message in the UI
+        return JSONResponse({"error": str(e.args[0] if e.args else e)}, status_code=400)
+    finally:
+        if part:
+            part.unlink(missing_ok=True)
 
 
 async def picture_file(req: Request):
@@ -605,9 +730,11 @@ async def picture_file(req: Request):
 
 
 app = _HostGuard(Starlette(routes=[
-    Route("/", index), Route("/web/omniscope/{name:path}", omniscope), Route("/web/{name}", static), Route("/api/ping", ping), Route("/api/version", version),
+    Route("/", index), Route("/web/omniscope/{name:path}", omniscope), Route("/web/{name}", static),
+    Route("/api/ping", ping), Route("/api/version", version),
     Route("/api/state", state), Route("/api/call", call, methods=["POST"]), Route("/api/audio", audio), Route("/api/picture", picture_file),
-    Route("/api/peaks", peaks),
+    Route("/api/reference", reference_upload, methods=["POST"]),
+    Route("/api/peaks", peaks), Route("/api/drum", drum),
     Route("/api/events", events), Route("/api/live", live_events),
 ]))
 
@@ -699,6 +826,7 @@ def main(port: int = PORT, idle_quit: bool = False) -> None:
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     if idle_quit:
         threading.Thread(target=_idle_watch, args=(srv, time.monotonic()), daemon=True, name="idle-quit").start()
+    threading.Thread(target=_warm_follow, args=(srv,), daemon=True, name="live-warm-follow").start()
     try:
         srv.run()
     finally:

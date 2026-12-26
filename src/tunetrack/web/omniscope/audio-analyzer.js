@@ -80,6 +80,9 @@ class AudioAnalyzer {
         this.setupColorCache(); // Initialize Cache
         this.updateControlVisibility();
       
+        // TuneTrack's addition: follow the container, not only the window. A page opened in a background tab may have no
+        // size yet when it starts, and the canvas then stayed empty.
+        new ResizeObserver(() => this.setupCanvas()).observe(this.canvas.parentElement);
         window.addEventListener('resize', () => this.setupCanvas());
     }
 
@@ -898,7 +901,7 @@ class AudioAnalyzer {
         const colorSettings = this.colorCache;
 
         // NEW: Pass M/S Analysers and Goniometer Gain state
-        this.visualizations.draw(
+        if (this.canvas.width && this.canvas.height) this.visualizations.draw(  // no size yet: nothing to draw on
             this.analyzer, this.analyzerL, this.analyzerR, this.currentMode,
             this.thresholds, this.spectrumStyle, this.spectrumSlope,
             this.isolationEnabled ? { lowCutoff: this.lowCutoff, highCutoff: this.highCutoff, freqToX: (f)=>this.freqToX(f) } : null,

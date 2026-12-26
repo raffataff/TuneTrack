@@ -113,7 +113,7 @@ On `main`.
 |---|---|
 | `src/tunetrack/roles.py` | The nine seats; tool groups; `tools_for(seat)`. |
 | `src/tunetrack/studio.py` | The board, in `<session>/studio/state.json` + `events.jsonl`: seats and occupants, tasks with dependencies, messages (talkback), attention items (Needs You), activity log. `me()` / `seat_join()` say which seat a process speaks for (`TUNETRACK_SEAT`, else the user). |
-| `src/tunetrack/takes.py` | Takes in `<session>/takes/<id>/` (`project.json`, `base.json`, `take.json`); `merge()` (three-way), `changes()` (readable diff), `take_new / use / diff / sync / submit / accept / reject / discard`, `take_pending()`: every take whose work is not in the session, with where it stands and whether anyone is dealing with it, and `take_cleanup()`: deletes the folders of accepted and closed takes (the user only; lists unless told to delete). |
+| `src/tunetrack/takes.py` | Takes in `<session>/takes/<id>/` (`project.json`, `base.json`, `take.json`); `merge()` (three-way), `changes()` (readable diff), `take_new / use / diff / sync / submit / accept / reject / discard`, `take_pending()`: every take whose work is not in the session, with where it stands and whether anyone is dealing with it, and `take_cleanup()`: deletes the files of accepted and closed takes but keeps their `take.json` record (the user only; lists unless told to delete); accepting or discarding a take also cleans the ones that ended over `AUTO_CLEAN_DAYS` (1) ago. |
 | `src/tunetrack/crew/detect.py` | Finds Claude Code, Codex and Kilo CLIs and their models; cached in `library/agents.json`. |
 | `src/tunetrack/crew/runners.py` | Launches an agent CLI headless (`Launch` → `Run`), normalises its event stream. Runners: `claude`, `codex`, `kilo`, and `script` (a Python file standing in for a model, for tests). |
 | `src/tunetrack/crew/briefs.py` | What a launched agent is told: seat instructions, the Producer playbook, the Mix stopping rule, the seat's craft text, and the task message. |
@@ -131,7 +131,7 @@ On `main`.
 | `src/tunetrack/picture.py` | Stage 5: the video the music is written to (`set_video`, `probe`, `scan` for cuts and production sound, `sheet` for frames, `mux`), hit points (`edit_hits`, `hit_rows`), the tempo that catches them (`fit_constant`, `fit_map`, `best_start`), timecode (`timecode`, `parse_time`, `tc_args`: drop-frame too) and the guide (`guide_stem`). `web/picture.js` is its lane and video window on the Desk; `bench._picture` and `studio.js workPicture` the Spotting seat's CUES. |
 | `src/tunetrack/tracking.py` | Stage 4: what a recording becomes (`passes`, `place_audio`, `place_midi`, `commit`) and comping (`comp`, `split_clip`). `livehost.py` holds what is armed and runs `record` / `record_stop`; `web/tracking.js` is the Desk's side. |
 | `src/tunetrack/gear.py` | Stage 6: every instrument and effect (`catalog`), NEW marks (`<library>/gear.json`), the folder watcher (`start_watch`, `poll`, `gear_folders`, `gear_rescan`) and hearing gear (`audition`, live or rendered). `web/gear.js` is the GEAR drawer. |
-| `src/tunetrack/styles.py` | Stage 6: genre style sheets from `skill/styles/*.md`; `pick(brief)` and `section(style, seat)`, which `briefs.system` appends. |
+| `src/tunetrack/styles.py` | Stage 6: genre style sheets from `skill/styles/*.md`; `blend(brief)` (the main and the second style), `style_match` (what the dialogs show) and `section(style, seat, second)`, which `briefs.system` appends. The picker is `web/stylepick.js`. |
 | `src/tunetrack/desktop.py` | Stage 6: `tunetrack app` (Edge or Chrome `--app` window, its own profile) and the Start menu shortcut; the server's idle quit is `server._should_quit`. |
 | `src/tunetrack/model.py`, `engine.py`, `api.py` | Small changes, below. |
 
@@ -194,7 +194,7 @@ Changes to existing code that are easy to miss:
   (null: the session), so a bench edit lands in what the bench shows whatever the Desk is on.
 - `/api/call` refuses (409) a Desk call on a take that is accepted or closed: a page a moment behind would have
   edited a folder nobody will hear.
-- Edits that name a thing by its place in a list (`fx_update`, `fx_remove`, `track_move`: `BY_PLACE` in `app.js`)
+- Edits that name a thing by its place in a list (`fx_update`, `fx_remove`, `fx_move`, `track_move`: `BY_PLACE` in `app.js`)
   carry the revision the page read (`rev` in the call body, `api.expected_rev` on the server) and are refused if the
   project has moved on; the page reloads. Field edits (a fader, a pan, mute) do not: the last writer wins per field.
 - `mcp_server._mix_pass`: a working `render()` (no `out`) by a launched Mix agent comes back with `mix_pass` first
@@ -346,7 +346,7 @@ On `crew-usage` (2026-11-16, merged in PR #7):
 - **REPORTS** (key on the monitor): what the crew has filed, each opened in a reader, the scorecard for this
   session, and ASK FOR A REVIEW.
 - **Desk room**: the arrangement, piano roll, mixer, track inspector, render report and brief. A bar across the
-  top says what the Desk is editing: `SESSION` (green lamp, `LIVE · REV n`) or a take (cyan lamp and a cyan edge
+  top says what the Desk is editing: `SESSION` (green lamp, `THE SONG · REV n`) or a take (cyan lamp and a cyan edge
   round the whole Desk, a readout of seat, task and number of changes, tags for HANDED IN, RETURNED n× and
   SESSION MOVED ON). Under the ruler is the **chord lane**: the chord track drawn as blocks (an amber edge marks a
   chord in another key). Double-click a bar to write its chord (symbols or roman numerals; several in one slot share
@@ -375,7 +375,7 @@ outside the take's seat's department is flagged in `take_diff`, not blocked.
 ### Environment variables for a seated process
 
 `TUNETRACK_SEAT`, `TUNETRACK_SESSION` (session folder), `TUNETRACK_PROJECT` (take folder, or the session),
-`TUNETRACK_HOME` (library), `TUNETRACK_PROJECTS`.
+`TUNETRACK_HOME` (library), `TUNETRACK_PROJECTS` (songs; without it, `projects_dir` in `config.json`, then `projects/`).
 
 ---
 
@@ -611,7 +611,7 @@ Known gaps and risks:
   SDK writes every optional parameter as `anyOf [type, null]` with `default: null`; collapsing that would halve the
   schemas again (to 16,200 characters for all tools) but a client that checks arguments against the listed schema
   would then refuse an explicit null, so it needs one live run per runner (Claude, Codex, Kilo) first.
-- Takes are deleted only by `tunetrack takes clean --yes` (or `takes.take_cleanup`); nothing runs it on its own.
+- Finished takes are cleaned (everything but `take.json`) by `tunetrack takes clean --yes` / `takes.take_cleanup`, and on their own a day after they end, when the next take is accepted or discarded.
 - Tool lists per seat are coarse (`track_update` covers both fader and instrument). The real guard is the
   out-of-department flag at `take_diff`.
 - Kilo has no strict mode: MCP servers in the owner's own `kilo.jsonc` would also load (it has none today).
@@ -1057,12 +1057,23 @@ installed for their user) as display fonts. All of that is the second cut, below
   the Desk (taking the engine back), and the tag reads `LIVE · GEAR AUDITION`.
   Fixed on the way: `gear_seen(ids)` before the first look marked everything else new; `gear_folders(remove=)`
   did not expand `~`; the watcher rewrote `gear.json` every 15 s.
-- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Ten sheets: chiptune, lofi,
-  orchestral, epic (hybrid battle), synthwave, cozy, ambient, horror, electronic, playful. Each has a front matter
+- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Thirty-nine sheets: chiptune, lofi,
+  orchestral, epic (hybrid battle), synthwave, cozy, ambient, horror, electronic, playful, rock, metal, jazz,
+  hiphop, celtic, western, eastasian, funk, pop, latin, reggae, blues, anime (the last thirteen
+  added 2026-11-29); since 2026-12-26 house, techno, trance, dnb, dubstep, ukgarage and idm (split from electronic,
+  which stays for EDM and general cues), folk, triphop, dreampop, industrial, nordic, balkan, middleeastern, indian and
+  afro, with ambient, horror, playful, cozy and synthwave deepened. A test checks that the synths, kits, effects and
+  rhythms a sheet names exist. Since the same day built-in synths follow cc("bend") too, two semitones each way
+  (`tests/test_synth_bend.py`), and the sheets say so. Each has a front matter
   (title, the genre words that pick it, one line about it) and a few lines per seat. `briefs.system(style=)` adds
   the seat's section after its craft text; the floor reads the session's style at each launch (`Floor._style`).
-  The style is `brief.style` when set (`project_set(brief={"style": ...})`, checked against the sheets; "none"
-  clears it), else the sheet whose genre words appear most in `brief.genre` ("epic orchestral battle" is epic).
+  Since 2026-12-26 a session has a main style and may have a second one to borrow from (`styles.blend`):
+  `brief.style` and `brief.style2` when set (a sheet's name, "none" for no sheet, "auto" to clear), else the words of
+  `brief.genre`. The last genre word of the first phrase is the main one ("orchestral rock with electronic" is rock,
+  then orchestral); moods and places ("dark", "space") never outvote a genre, and a genre no sheet fits gets none
+  ("barbershop"). Front matter: `match`, `loose`, `setting`, `leads` (see `styles.py`). Each seat reads
+  its section of both, the main one winning; render's band warnings take the wider limit of the two; `balance()`
+  goes by the main one. `project_set` answers with `style_sheets`. Not yet used in a real crew run.
   The Producer's craft lists the names and says to set it while planning; the BRIEF dialog and the Desk's Brief
   panel have a STYLE menu (`styles.style_list`). A test keeps every section to the tools its seat has. The Mix
   craft's stale "EQ cannot be automated" now points at `automation(device=)`.
@@ -1113,6 +1124,30 @@ virtualised there), voice talkback (needs a microphone and the browser's speech 
   lamp, readouts, M/S, a name plate; insert and send sections are as tall on every strip so the faders line up;
   buses after a BUSES divider; the master pinned on the right with band balance, LUFS and true peak. An effect's
   settings open on the right in MIX. The old Desk mixer (`renderMixer`) and studio.js's `workConsole` body are gone.
+  **Rebuilt 2026-12-25** (uncommitted): `consolefx.js` (curves, dials, graphs; the curves are the built-in effects' own
+  filters, within 0.13 dB of what they do to an impulse), `consolecentre.js` (VU and phase meters, loudness, scenes,
+  control room) and `console.js` (strips, the insert rack, the CHANNEL page). Inserts move by drag or Alt+arrows
+  (`fx_move`: within a strip, to another, to the master, or a copy). The INPUT section is a `builtin:input` effect in
+  the chain, added first when one of its controls is first touched; the rack leaves it out but its place counts. New in
+  the model: `solo_safe`, `group` (A to H, moved by the page), `pre` on a send, `Project.scenes` (`mix_scene`,
+  `mixdesk.py`). The engine reports gain reduction per insert and the mix's rms and correlation, and its MonitorNode
+  does level, dim and mono after the master, so a render never has them. A page rendering without LIVE does the same
+  through `MON` in `app.js`. Low windows drop INPUT, then SCREENS, then SENDS, so the faders keep their travel.
+- **Physics and maths inserts** (2026-12-25, uncommitted): 17 built-in effects in `src/tunetrack/inserts.py` (README has the
+  list, the file's head the house rules). Each setting's default, range, unit and knob travel sit in one table that feeds
+  `synths.FX`, `FX_RANGES`, the console's knobs and GEAR's types; `consolefx.js` draws each. Clocked ones get the beat from
+  `live._clock_lanes`; the DawDreamer fallback counts from the project's tempo and ignores tempo changes. Both engines agree to
+  -85 dB or better (`riser` -44: free-running oscillators). `tests/test_inserts.py`.
+- **Drum kits** (2026-12-25, uncommitted): `drumsynth.py` (the voices, numpy), `drumbook.py` (209 sounds and 53 kits as
+  data: add or tune a sound here only), `drumkits.py` (kits, mixing, saved kits, cache). A sound is rendered once per dial
+  setting into `library/drums/samples`, a generated `.sfz` in `library/drums/kits` maps it, and the ordinary sampler plays it,
+  so the engine needed no change. `Device(type="kit"|"drum")`. A saved kit is written out into the song when it is put on a
+  track, so deleting it breaks nothing. The Faust `synth:drums` is hidden but still plays in old songs; the string
+  `"synth:drums"` on a new track means `kit:909`. The sheet is `web/drums.js`. A kit is split like
+  MODO: its output tracks are Kick, Snare, Clap, Hat, Toms, Cymbals and Perc (`drumkits.GROUPS`). There is no plugin
+  with outputs behind them: `engine.strip_track` makes each one an ordinary instrument track with the kit's pieces and
+  notes of its group, so both players and the cache need nothing special (a hat edit renders only the hat). The kit's
+  own strip plays the groups that have no track. Splitting an existing kit moves its inserts, fader and sends to the bus. `tests/test_drumkits.py`.
 - **GEAR grouping** (built by an Opus subagent, reviewed): a GROUP BY switch, MAKER or TYPE (TYPE by default for
   EFFECTS); `gear.catalog()` items carry `maker` and `type` (VST3 sub-categories when a scan stores them, else
   name and tag keywords). 59 gear tests.
@@ -1233,6 +1268,78 @@ task, or a new Sound task that queued Mix tasks wait for (`take_accept` reports 
 raised to 14,000 for the Producer (owner OK'd). `tests/test_new_parts.py`. Not tried with a real crew yet.
 `test_signoff.py::test_a_plan_sent_back_is_revised_and_comes_back_as_one` is flaky (about 1 in 3 runs).
 
+**The Drive fixes** (2026-11-22, branch `the-drive-fixes`, not committed; plan in `docs/THE_DRIVE_FIXES.md`). The
+crew test's mix came out wrong through tool bugs, not the seats. Pan 1 < |x| <= 100 is read as percent, beyond
+raises; built-in effect/synth settings are checked by name and range when set (`synths.FX_RANGES`,
+`api._check_builtin`); `api.mix_problems` finds tracks a render would drop, and `take_submit`/`take_accept` refuse
+them; render puts "TRACK MISSING FROM THE MIX" first; an export of the session returns `delivery` (length vs brief,
+loop, parts present, L/R, tail, seam). Flow: `needs_you` only through `ask_human` (the floor requeues a stuck one);
+talkback reaches a stuck seat; the user's sign-off note goes with a return; `kickoff` stores `brief.request` and every
+task names it; `project_set` names each bad field and changes nothing; the user's accept of the last take gets a
+Producer "Final listen" task (two floor/signoff tests now expect that run). Tools: quoted strings and "none"/"null"
+are tidied in `mcp_server.tool`; a bare end bar is inclusive in score/notes_read/listen; a beat past the bar raises;
+run logs get a timestamp; a run silent 10 minutes shows QUIET; scorecard counts only ask_human asks and tool errors
+(floor logs `tool_errors` on the end event); seats lose `project_list`. `tests/test_drive_fixes.py`,
+`tests/test_drive_fixes_c.py`; 590 pass. Part D (repairing The Drive itself) waits for the owner.
+
+**Hands-on at a sign-off** (2026-11-23, same branch, uncommitted). The owner wanted to go hands-on with any signed-off
+seat's work and found the Needs You answers unclear ("A · SESSION", "B · TK3"). Now: A/B keys read "▶ THE SONG NOW" /
+"▶ WITH TKn" everywhere; each answer has a line under it saying what it does (`needs.js` `explain`); a take item has
+OR GO HANDS-ON: EDIT <SEAT>'S TAKE (the Desk opens their take; its take bar says WAITING ON YOUR SIGN-OFF and the go
+key is SIGN OFF…, back to that item, instead of HAND IN) or START FROM THE ORIGINAL (`signoff.your_version`: a take of
+the user's from the song as it is, `replaces` + `for_task` on its meta; CONTINUE picks it up again). WHAT YOU CHANGED
+SINCE IT WAS HANDED IN lists `signoff.take_yours`. Any take of the user's goes through the Desk's HAND OVER sheet
+(`signoff.hand_over`): TO THE PRODUCER (routed at once, even with the crew stopped; optional seats the Producer should
+have check it, said in the audition note; signed, so Co-Producer does not stop the user on their own take) or INTO
+THE SONG NOW. Handing over a version that replaces a seat's take takes over its task and discards theirs (its stop
+closes with it). `tests/test_hands_on.py`. Checked in the browser (`output/_preview/handson_check.py`, port 7389): both
+paths, the sheet, the tags. Not tried by the owner or with a real crew.
+
+**Guitar tab** (2026-11-29, uncommitted on `main`). The owner wanted MIDI parts as guitar tab to play or record on
+their guitar. The Desk's bottom panel has a TAB tab (`web/tab.js`/`.css`): parts are added from a MIDI clip's or
+track's right-click (Guitar tab) or + PART, listed as chips (× removes; click: octave up/down/fit), each drawn as its
+own staff on the song's timeline with bar numbers and the chord track above, the playhead, notes sounding now lit,
+hand-position marks (5fr) and FOLLOW scrolling while playing; click sets the playhead, Ctrl+wheel zooms. TUNING
+(standard, drop D, E♭, D, drop C, DADGAD, open G/D, 7-string, 4/5-string bass), CAPO, COMBINE (all parts on one
+guitar) and COPY TEXT (plain-text tab). Picking an audio track with the piano roll in front brings the tab up; picking
+a MIDI track puts the roll back if the switch was automatic. Choices are kept per project in the browser, not in the
+song. The fretting is `tab.py` (`api.guitar_tab`, UI-only, no MCP tool): a Viterbi over (fingering, hand position)
+per note group: stretch, skipped strings, position, shifts (cheaper with more time) and cutting off ringing strings;
+out-of-reach parts move by octaves (whole part, then note by note, shown purple). `tests/test_tab.py`. Checked in the
+browser (`output/_preview/tab_check.py`, port 7389). Not tried by the owner.
+
+**Desk edit tools (2026-11-30, uncommitted).** The owner asked for the editing tools of a professional DAW. Built:
+a tool palette on the Desk bar with Cubase's keys (1 pointer, 3 scissors, 4 glue, 5 eraser, 7 mute, 8 pencil), multi-
+clip picking (Ctrl/Shift-click, box on empty lane space; moves, Alt-copies, deletes, mutes as one undo step), left-edge
+trim (audio offset follows), audio fade-in/out knobs and a volume knob along a clip's top edge (fades drawn), Q
+quantize with a settings pop (grid, strength, swing, lengths, hit sensitivity): MIDI notes go to the song's grid;
+audio was first cut at its hits and each slice moved (replaced the same day by hit markers, below; spectral-flux
+onsets, numpy, are still used to find the hits and by "Cut at hits").
+Alt+X split at playhead, G glue, M mute, Ctrl+C/V clips (by offset) and notes. Auto-punch: `Project.punch` (red flags
+on the ruler; I/O at the playhead, Alt-drag, drag a flag, ruler menu); PUNCH records between them (else the loop).
+Piano roll: select / draw / erase / split / glue tools, box select without a modifier, double-click adds, FUNCTIONS
+menu (quantize starts/lengths, legato, fixed length, overlaps, humanize, velocity, transpose, reverse, select), and the
+picked notes survive a save. Code: `clipedit.py` (+ `api.clip_edit` takes a list), `web/tools.js`/`.css`, the canvas
+work in `app.js`, `tests/test_clipedit.py`. The agents' `clip_edit` got trim, glue, quantize, slice,
+fade (`fade=[in, out]`), gain; `punch` is UI-only (agents don't record). Checked by synthetic events in the pane
+(`output/_preview/tools_check.py`, port 7389). Not tried by the owner; not tried with LIVE recording through punch.
+
+**Hit (warp) markers (2026-11-30, uncommitted).** The owner disliked audio quantize cutting clips and asked for
+Cubase/Reason-style hit markers that stretch the audio. `Clip.warp = [[file second, beat in clip], ...]` (`warp.py`):
+the file runs straight between pins (song seconds for a clip at its own speed, beats for one following the tempo),
+at its own speed after the last one. Audio quantize now finds hits, pins each and moves it toward the grid (no cuts);
+the first hit moves the clip's start so the audio before it is never stretched. Split, trim, resize, glue, copy and
+`stretch(bpm)` keep the markers (a pin is added where an edge cuts a stretched piece). Rendering (`engine._time_stretch`
+via `warp.plan`): each piece between pins is stretched by Rubber Band on its own with context either side; the piece
+before a hit gets silence after it (not the hit: it smeared a copy in, up to +24 dB before hits) and the crossfade into
+a hit is 1 ms, ending 0.25 ms before it; other seams use a correlation-compensated crossfade (dips on a held tone at
+±40 ms moves went 0.9 → 0.35 dB). Stretched pieces are cached in memory, so moving one marker stretches two pieces
+(~0.13 s). Measured on a sampled kit played ±30 ms loose (`output/_preview/warp_real.py`): hits land 0.6 ms off the
+grid on average, attacks within 0.9 dB (worst 2.4) of the same pattern played on the grid. Desk (`web/warp.js`):
+markers along an audio clip's bottom edge, drag (grid; Alt free) with the waveform following, click to add,
+Shift-click / double-click to remove, the stretch shown amber past ±15% and red past ±40%; clip menu: find markers,
+clear them, remove one. Agents: `clip_edit` quantize on audio, `unwarp`. Not heard by the owner yet.
+
 Left:
 
 1. **The owner's look** at the redesign, and their font pick (SETUP). Run `tunetrack app --shortcut` again from
@@ -1241,6 +1348,34 @@ Left:
 3. The crew's "workflow" cable view (seats, tasks, takes) was not built; only the audio routing.
 
 ---
+
+**Reference tracks (2026-12-25, uncommitted).** `reference.py` measures a recording once (sheet in `<session>/cache/reference-*.json`,
+file in `<session>/references/`); `brief.reference_tracks` lists them with what the user lends (`use`: mix, form, groove, key).
+`project_info` shows each in a line, `listen()` holds the mix against the `mix` ones, the Brief tab has the card (`web/refs.js`).
+The old `brief.reference_file` still counts as a mix reference and becomes a listed one at the first change. Left out because it
+scored near chance on the owner's songs: which sections repeat. Not checked on commercial songs.
+
+**Chords and beats of a reference (2026-12-26, uncommitted).** `chordbeat.py` runs two small ONNX models (`src/tunetrack/models/`,
+13 MB: beat_this small0 and BTC large, both MIT) with onnxruntime, the optional extra `chords`; the spectra they need are made
+in numpy. New use `chords`; the beats also give the tempo, beats a bar and section starts. The cache mark holds whether the reader
+is there, so installing it measures again. Tried and left out: splitting stems first (no gain for chords), bass, melody
+and note transcription (scored poorly), a penalty for changing chord (no gain).
+
+**Scope (built 2026-11-24, ported 2026-12-26).** `scope.py` measures what the owner's OmniScope app shows, offline: `scope()` for
+agents (HEAR seats), its warnings in `listen()`, and the app itself in `web/omniscope/`, opened from the report's Files card
+(`web/omniscope-link.js`). A split kit is measured as all its pieces; in the mix each resonance names a piece, not the kit bus.
+
+**Studio room polish (2026-12-25).**
+
+- **Rack faces** (`rack.css`): one grid for every unit; the faces close up by the rack's own width (`rkM`, `rkS` on
+  `#units`, set by a ResizeObserver in `studio.js`), since the side column is the user's to size.
+- **Three displays per seat** (`screenfx.js`), stepped with the DISPLAY keys left of the glass (or the arrow keys on
+  them); the choice is `studio_layout.disp`. `ScreenFX.show / state / io / kick` drive them; the IN and OUT lamps and a
+  wavefront on the glass follow `crewlinks.js`. Off with motion off: one still frame each.
+- **GEAR** is hidden in the Studio room but keeps its place, so no key moves between rooms.
+- **Escape** closes a menu, then a dialog (its Cancel key if it has one), then the sheet, one layer per press.
+- **Needs You**: the bay's cards carry the key answers (`TTNeeds.bay`; a note opens in the card, DISCARD asks for a
+  second press; the title opens the sheet). The sheet says ALL CLEAR and closes itself after the last item.
 
 ## 7. Only the owner can do these
 
@@ -1327,7 +1462,7 @@ item 3); then stage 3.4 on the same branch: automation of any device setting, te
 figure (section 5, "Not verified"), a short live crew session on the engine backend, the schema trim (needs one
 live run per runner), a whole session with Claude in a seat.
 
-To measure a session's usage: each run's log is `<session>/studio/logs/<task>-<attempt>-<seat>.jsonl` (the agent
+To measure a session's usage: each run's log is `<session>/studio/logs/<task>-<attempt>-<seat>-<yyyymmdd-hhmmss>.jsonl` (the agent
 CLI's own event stream). For Codex, `turn.completed` carries `usage`, and each `item.completed` of type
 `mcp_tool_call` carries the tool, its arguments and its answer. Count calls and answer characters per tool and
 per seat, and input tokens per run: `uv run python output/_preview/usage.py <session folder>` (untracked, like

@@ -17,10 +17,14 @@ library/server.log
 library/audition/
 library/auditions/
 library/instruments/
+library/sound-assets/
+# the cue catalog: measurements of your own songs
+library/cues.sqlite3*
 library/vst3/
 # patches made from the locally installed free plugins in library/vst3/
 library/patches/surge-xt-*
 library/patches/dexed-*
+library/patches/blue-cat-free-amp-*
 library/.params_*
 library/agents.json
 # the UI's layout, the desktop app's browser profile, which gear the user has seen, the live audition's session
@@ -46,3 +50,6 @@ engine/third_party/sfizz/
 # the crew's knowledge: notes distilled from the user's own books, and lessons learned from their sessions
 library/knowledge/
 library/lessons/
+
+# drum hits and kits worked out from drumbook.py, and kits of your own
+library/drums/

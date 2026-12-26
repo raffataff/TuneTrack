@@ -15,7 +15,7 @@ const Sheet = (() => {
     el.className = `sheet ${size}`; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", title);
     el.innerHTML = `<header class="gFace shFace"><span class="screw"></span>
         <div class="gIdent"><b>${esc(title)}</b>${sub ? `<span class="legend shSub">${sub}</span>` : ""}</div>
-        <button class="mini shX" title="Close (Esc)">ESC ×</button><span class="screw"></span></header>
+        <button class="key shX" title="Go back (Esc)"><kbd>ESC</kbd>BACK</button><span class="screw"></span></header>
       <div class="shBody">${body}</div>${foot ? `<footer class="shFoot">${foot}</footer>` : ""}`;
     document.body.append(scrim, el);
     cur = { el, scrim, onClose, back: document.activeElement };

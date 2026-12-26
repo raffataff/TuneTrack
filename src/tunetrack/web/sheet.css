@@ -14,6 +14,9 @@
 @media (prefers-reduced-motion: reduce) { .sheet, .shScrim { animation: none; } }
 .shFace { grid-template-columns: 9px minmax(0, 1fr) auto 9px; padding: 10px 12px; }
 .shFace .gIdent b { font-size: 15px; }
+.shX { height: 32px; min-width: 104px; padding: 0 14px 0 8px; gap: 10px; justify-content: center; }
+.shX kbd { padding: 3px 6px 2px; font: 9px/1 var(--legend); letter-spacing: .06em; color: var(--muted); background: #07090b; border: 1px solid #000; border-radius: 3px; box-shadow: inset 0 1px 2px #000, 0 1px 0 #ffffff12; }
+.shX:hover kbd { color: var(--ink); }
 .shSub { font-family: var(--legend) !important; letter-spacing: var(--legend-sp) !important; text-transform: var(--legend-case) !important; }
 .shBody { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .shBody > * { flex: 1; min-height: 0; }
@@ -101,6 +104,12 @@
 .phRow2 .unit2 select:first-child { width: 64px; flex: none; }
 .ideas { display: flex; flex-wrap: wrap; gap: 4px; }
 .ideas .mini { text-transform: none; letter-spacing: 0; font: 11px var(--ui); height: 22px; }
+/* the genre guide picker (stylepick.js) */
+.sty { min-width: 0; }
+.styR { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+.styR select { width: 100%; min-width: 0; }
+.styR i { font: normal 11px var(--ui); color: var(--dim); }
+#modal .sty .hint, .sty .hint { margin: 5px 0 0; font: 11.5px/1.45 var(--ui); color: var(--muted); max-width: none; overflow-wrap: anywhere; }
 .phGo { margin-top: auto; display: flex; padding-top: 8px; }
 .phGo .key { flex: 1; height: 38px; font-size: 11.5px; }
 
@@ -242,7 +251,10 @@
 .vp { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .vpList { overflow: auto; padding: 14px 16px 20px; }
 .vpList .params { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 6px 18px; }
-.vpList .param { grid-template-columns: 110px minmax(0, 1fr) 64px; }
+.vpList .param { grid-template-columns: 110px minmax(0, 1fr) 84px; }
+.vpList .param .v, .vpList .vpIn { min-height: 0; padding: 2px 4px; font: inherit; font-size: 11.5px; text-align: right; color: var(--muted); background: none; border: 1px solid transparent; border-radius: var(--r); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.vpList .param .v:hover, .vpList .param .v:focus-visible { color: var(--ink); border-color: var(--line3); }
+.vpList .vpIn { width: 100%; color: inherit; background: var(--well); border-color: #000; }
 .vpList .param > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1440px) { .atPick .pl { grid-template-columns: minmax(0, 1fr) 250px; } .atPick .plFacets { display: none; } }
 .at:not(.solo) .atKinds { grid-template-columns: repeat(3, minmax(0, 1fr)); }

@@ -96,7 +96,7 @@ def song(tmp_path):
     api.markers(add=[{"at": "1:1", "name": "A"}, {"at": "3:1", "name": "B"}])
     api.track_add("Lead", "synth:lead", role="lead", volume_db=-6)
     api.track_add("Bass", "synth:sub_bass", role="bass", volume_db=-8)
-    api.track_add("Drums", "synth:drums", role="drums")
+    api.track_add("Drums", {"type": "synth", "name": "drums"}, role="drums")
     api.write("Lead", "A4:q!mf C5 E5 D5 | C5:h A4:h | E5:q G5 A5 G5 | E5:w", at="1:1")
     api.write("Bass", "A2:h A2 | F2:h G2 | A2:h A2 | E2:w", at="1:1")
     api.drums("Drums", {"kick": "x...x...x...x...", "hat": "..x...x...x...x."}, at="1:1", bars=4)
@@ -111,7 +111,7 @@ def _per_sample(monkeypatch, on: bool) -> None:
 
 
 def test_listen_end_to_end(song, monkeypatch):
-    # per-sample synths free a releasing voice at its first near-silent sample, so the built-in kit chokes the
+    # per-sample synths free a releasing voice at its first near-silent sample, so the old drum synth chokes the
     # crash at its note-off: a stand-in for a sampled kit that really does stop there
     _per_sample(monkeypatch, True)
     rep = api.listen()
@@ -189,3 +189,81 @@ def test_a_bar_that_really_makes_no_sound_is_still_found():
     t = Track(id="t1", name="Horns", clips=[Clip(id="c1", start=0, length=40, notes=notes)])
     out, _ = listening.verify_track(p, t, pre, None)
     assert out["bars_without_sound"] == "4"
+
+
+# ---- leads, dynamics, tonal balance by style ------------------------------------------------------------------------
+
+def test_leads_are_named_or_inferred_from_the_notes(tmp_path):
+    api.project_new("Leads", folder=str(tmp_path / "p"), tempo=120, key="C major")
+    api.track_add("Violin I", "synth:lead", role="violin")
+    api.track_add("Strings", "synth:pad", role="viola")
+    api.track_add("Cello", "synth:pad", role="cello")
+    api.write("Violin I", "E5:q G5 A5 G5 | E5:q D5 C5 D5 | E5:w", at="1:1")
+    api.write("Strings", "(C4 E4 G4):w | (D4 F4 A4):w | (C4 E4 G4):w", at="1:1")
+    api.write("Cello", "C3:q E3 G3 E3 | D3:q F3 A3 F3 | C3:w", at="1:1")
+    assert listening.find_leads(api.load()) == ({"Violin I"}, "inferred")
+    api.track_update("Cello", role="cello lead")
+    assert listening.find_leads(api.load()) == ({"Cello"}, "named")
+
+
+def test_dynamics_flags_squashed_drums_and_a_part_that_jumps_out():
+    t = np.arange(8 * SR) / SR
+    steady = 0.1 * np.sin(2 * np.pi * 440 * t)
+    jumpy = steady.copy()
+    jumpy[int(4 * SR):int(4.4 * SR)] *= 8  # one note ~18 dB over the rest
+    hits = np.zeros_like(t)
+    for k in range(16):  # a hit every half second, then clipped flat
+        a = int(k * 0.5 * SR)
+        hits[a:a + int(0.2 * SR)] = np.sin(2 * np.pi * 60 * t[:int(0.2 * SR)])
+    squashed = np.clip(3 * hits, -0.3, 0.3) + 0.25 * np.sign(hits)
+    sigs = {n: np.stack([x, x]).astype(np.float32) for n, x in
+            {"Pad": steady, "Lead": jumpy, "Kick": squashed}.items()}
+    dyn, warns = listening.dynamics(sigs, SR, {"Kick"}, lambda secs: (np.asarray(secs) // 2).astype(int) + 1)
+    assert "jumps" not in dyn["Pad"] and dyn["Lead"]["jumps"] == "3"
+    assert any("'Lead' jumps" in w and "bars 3" in w for w in warns)
+    assert dyn["Kick"]["crest_db"] < listening.SQUASHED_CREST and any("'Kick'" in w for w in warns)
+    assert not any("'Pad'" in w for w in warns)
+
+
+def test_band_warnings_move_with_the_style():
+    from tunetrack import analysis
+    t = np.arange(4 * SR) / SR
+    dark = (0.3 * np.sin(2 * np.pi * 300 * t) + 0.3 * np.sin(2 * np.pi * 900 * t)
+            + 0.06 * np.sin(2 * np.pi * 3000 * t)).astype(np.float32)
+    audio = np.stack([dark, dark])
+    assert any("dull" in w for w in analysis.audio_report(audio, SR)["warnings"])
+    assert not any("dull" in w for w in analysis.audio_report(audio, SR, "lofi")["warnings"])
+    assert not any("dull" in w for w in analysis.audio_report(audio, SR, "rock", "lofi")["warnings"])  # a blend
+    assert analysis.tonal_limits("lofi", "rock")["harsh"] == analysis.TONAL["harsh"]  # the wider of the two
+    assert analysis.tonal_limits("lofi")["harsh"] == analysis.TONAL_BY_STYLE["lofi"]["harsh"]
+
+
+def test_the_briefs_reference_file_is_compared_by_default(song):
+    mix = api.render(out=str(song / "ref.wav"))["files"][0]
+    with pytest.raises(ValueError):
+        api.project_set(brief={"reference_file": str(song / "missing.wav")})
+    api.project_set(brief={"reference_file": mix})
+    rep = api.listen(probe=False)
+    assert rep["reference"]["file"] == mix
+    assert rep["leads"] == ["Lead"] and {"Lead", "Bass", "Drums"} <= set(rep["dynamics"])
+
+
+def test_render_warns_when_a_track_or_bus_peaks_over_0_dbfs():
+    from tunetrack import engine
+    from tunetrack.model import Track
+    p = Project(name="Overs")
+    p.tracks = [Track("t1", "Lead"), Track("t2", "Pad"), Track("b1", "Verb", kind="bus")]
+    one = np.ones((2, 100), np.float32)
+    pre = {"t1": 1.5 * one, "t2": 0.5 * one}
+    post = {"t1": 1.5 * one, "t2": 1.2 * one, "b1": 0.5 * one}
+    warns = engine.over_warnings(p, pre, post)
+    assert len(warns) == 2
+    assert "'Lead' peaks at +3.5 dBFS out of its instrument and inserts" in warns[0]
+    assert "'Pad' peaks at +1.6 dBFS after its fader" in warns[1]
+
+
+def test_a_hot_fader_shows_in_the_render_warnings(song):
+    api.track_update("Lead", volume_db=24)
+    rep = api.render(normalize=True)
+    assert any("track 'Lead' peaks at" in w and "after its fader" in w for w in rep["warnings"])
+    assert not any("'Bass' peaks at" in w for w in rep["warnings"])

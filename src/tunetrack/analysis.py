@@ -26,15 +26,21 @@ def lufs(audio: np.ndarray, sr: int) -> float:
     return float(val) if np.isfinite(val) else -200.0
 
 
-def true_peak(audio: np.ndarray) -> float:
+def true_peak_env(audio: np.ndarray) -> np.ndarray:
+    """Per sample, the highest level any channel reaches from it to the next one, 4x oversampled."""
     from scipy.signal import resample_poly
-    peak = 0.0
+    n, step, pad = audio.shape[1], 48000 * 30, 64  # in chunks to bound memory; their cut edges ring, so are dropped
+    env = np.zeros(n, dtype=np.float32)
     for ch in audio:
-        # oversample in chunks to bound memory
-        for i in range(0, len(ch), 48000 * 30):
-            seg = ch[max(0, i - 64): i + 48000 * 30]
-            peak = max(peak, float(np.abs(resample_poly(seg, 4, 1)).max(initial=0)))
-    return peak
+        for i in range(0, n, step):
+            a, end = max(0, i - pad), min(n, i + step)
+            up = np.abs(resample_poly(ch[a:min(n, end + pad)], 4, 1)).reshape(-1, 4).max(axis=1)
+            env[i:end] = np.maximum(env[i:end], up[i - a:end - a])
+    return env
+
+
+def true_peak(audio: np.ndarray) -> float:
+    return float(true_peak_env(audio).max(initial=0))
 
 
 def band_balance(audio: np.ndarray, sr: int) -> dict:
@@ -47,7 +53,38 @@ def band_balance(audio: np.ndarray, sr: int) -> dict:
     return {name: round(100 * float(p[(f >= lo) & (f < hi)].sum() / total), 1) for name, lo, hi in BANDS}
 
 
-def audio_report(audio: np.ndarray, sr: int) -> dict:
+# Where the band balance of a whole mix starts to sound wrong, as % of its energy: mud = low_mid (250-500 Hz) above,
+# low = sub + low above, dull = high_mid + high under, harsh = high (6 kHz up) above. These are rules of thumb, not
+# measured from reference mixes; a style moves them where its sound is meant to sit (lo-fi is dark on purpose,
+# chiptune bright, EDM heavy at the bottom). A reference recording (listen) beats all of them.
+TONAL = {"mud": 30.0, "low": 70.0, "dull": 3.0, "harsh": 25.0}
+TONAL_BY_STYLE = {
+    "lofi": {"dull": 1.5, "harsh": 15.0},
+    "ambient": {"mud": 34.0, "dull": 2.0},
+    "horror": {"mud": 34.0, "low": 75.0, "dull": 1.5},
+    **dict.fromkeys(("electronic", "house", "techno", "trance", "dnb", "dubstep", "ukgarage"), {"low": 78.0}),
+    "triphop": {"low": 75.0, "dull": 1.5},
+    "industrial": {"low": 75.0, "harsh": 30.0},
+    "dreampop": {"mud": 34.0},
+    "nordic": {"mud": 34.0, "low": 75.0, "dull": 1.5},
+    "folk": {"low": 60.0},
+    "synthwave": {"low": 75.0},
+    "epic": {"mud": 32.0, "low": 75.0},
+    "chiptune": {"dull": 6.0, "harsh": 35.0},
+    "cozy": {"low": 60.0, "harsh": 20.0},
+    "playful": {"harsh": 28.0},
+    "orchestral": {"mud": 32.0, "harsh": 18.0},
+}
+
+
+def tonal_limits(style: str | None, second: str | None = None) -> dict:
+    """second: the style blended in (styles.blend). Its sound is wanted too, so the wider limit of the two counts."""
+    a, b = ({**TONAL, **TONAL_BY_STYLE.get(s or "", {})} for s in (style, second or style))
+    return {k: (min if k == "dull" else max)(a[k], b[k]) for k in a}
+
+
+def audio_report(audio: np.ndarray, sr: int, style: str | None = None, second: str | None = None) -> dict:
+    """style, second: the session's style sheets (styles.blend), which set where the band-balance warnings start."""
     peak = float(np.abs(audio).max(initial=0))
     rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
     rep = {
@@ -64,15 +101,23 @@ def audio_report(audio: np.ndarray, sr: int) -> dict:
         rep["stereo_correlation"] = round(float((l * r).sum()) / den, 2)
     w = []
     b = rep["bands_pct"]
+    lim = tonal_limits(style, second)
+    for_ = " with ".join(s for s in (style, second) if s) if {style, second} & set(TONAL_BY_STYLE) else ""
+    for_ = for_ and f" for {for_}"
     if b:
-        if b.get("low_mid", 0) > 30:
-            w.append(f"low-mids are heavy ({b['low_mid']}% of energy, 250-500 Hz): likely muddy - thin pads/chords there (EQ dip or higher voicings)")
-        if b.get("sub", 0) + b.get("low", 0) > 70:
-            w.append("low end dominates (>70%): bass/kick too loud or too many low parts")
-        if b.get("high_mid", 0) + b.get("high", 0) < 3:
-            w.append("very little energy above 2 kHz: mix may sound dull/muffled")
-        if b.get("high", 0) > 25:
-            w.append("lots of energy above 6 kHz: may sound harsh/hissy")
+        if b.get("low_mid", 0) > lim["mud"]:
+            w.append(f"low-mids are heavy ({b['low_mid']}% of energy, 250-500 Hz; over {lim['mud']:g}%{for_}): likely "
+                     f"muddy - thin pads/chords there (EQ dip or higher voicings)")
+        low = round(b.get("sub", 0) + b.get("low", 0), 1)
+        if low > lim["low"]:
+            w.append(f"low end dominates ({low}% under 250 Hz; over {lim['low']:g}%{for_}): bass/kick too loud or too "
+                     f"many low parts")
+        top = round(b.get("high_mid", 0) + b.get("high", 0), 1)
+        if top < lim["dull"]:
+            w.append(f"very little energy above 2 kHz ({top}%; under {lim['dull']:g}%{for_}): mix may sound "
+                     f"dull/muffled")
+        if b.get("high", 0) > lim["harsh"]:
+            w.append(f"lots of energy above 6 kHz ({b['high']}%; over {lim['harsh']:g}%{for_}): may sound harsh/hissy")
     if rep.get("stereo_correlation") is not None and rep["stereo_correlation"] < 0.1:
         w.append(f"stereo correlation {rep['stereo_correlation']}: phasey/wide image, may collapse in mono")
     if rep["true_peak_dbtp"] > -0.1:
@@ -121,7 +166,7 @@ def notes_report(p: Project) -> dict:
         if not notes:
             continue
         is_drums = (t.role or "").lower() in ("drums", "percussion", "drum kit", "kit") or \
-            (t.instrument is not None and t.instrument.name == "drums")
+            (t.instrument is not None and t.instrument.is_drum_kit)
         pitches = [n.pitch for _, n in notes]
         info = {"notes": len(notes), "range": f"{note_name(min(pitches))}-{note_name(max(pitches))}",
                 "velocity": f"{min(n.vel for _, n in notes)}-{max(n.vel for _, n in notes)}"}
@@ -137,11 +182,13 @@ def notes_report(p: Project) -> dict:
         if rng and not is_drums:
             lo, hi, clo, chi = rng
             bad = [n for _, n in notes if n.pitch < lo or n.pitch > hi]
-            hard = [n for _, n in notes if (clo > n.pitch >= lo) or (chi < n.pitch <= hi)]
+            # Sustained low pads and drones are normal: only their top end counts as extreme.
+            sustained = any(w in (t.role or "").lower() for w in ("pad", "drone"))
+            hard = [n for _, n in notes if (clo > n.pitch >= lo and not sustained) or (chi < n.pitch <= hi)]
             if bad:
                 issues.append(f"{len(bad)} notes outside the playable {t.role} range {note_name(lo)}-{note_name(hi)}")
             if len(hard) > 0.3 * len(notes):
-                issues.append(f"many notes in the extreme register of {t.role}")
+                issues.append(f"info: most notes sit in the extreme register of {t.role} - fine if intended")
         by_pitch: dict[int, list[tuple[float, float]]] = {}
         for s, n in notes:
             by_pitch.setdefault(n.pitch, []).append((s, s + n.dur))

@@ -21,8 +21,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import config, eqmap, synths
-from .engine import Renderer, audio_track_input, resolve_device, sidechain_links, soloed_sources
+from . import config, eqmap, inserts, synths
+from .engine import Renderer, audio_track_input, kit_groups, resolve_device, soloed_sources, strip_track
 from .model import Device, Project, Track, read_rev
 
 TPB = 960  # the offline renderer hands notes over as a MIDI file at this resolution; keep the same grid
@@ -220,6 +220,22 @@ def _delay_lane(p: Project, d: Device, params: dict) -> list | None:
     return out
 
 
+def _clock_lanes(p: Project) -> dict[str, list]:
+    """The song's clock for the effects that are locked to it (inserts.CLOCKED): the beat at every sample, straight
+    lines between tempo changes, and beats per second, stepping at each. It runs on past the end for the tail and
+    starts before 0 for a count-in."""
+    tm, sr = p.tempo_map(), p.sample_rate
+    first, last, lead = tm.bpms[0] / 60.0, tm.bpms[-1] / 60.0, 60.0
+    beat = [[int(round(-lead * sr)), -lead * first], [0, 0.0]]
+    bps = [[0, first]]
+    for b, before, bpm in zip(tm.beats[1:], tm.bpms, tm.bpms[1:]):
+        s = int(round(tm.sec(b) * sr))
+        beat.append([s, float(b)])
+        bps += [[s, before / 60.0], [s, bpm / 60.0]]
+    beat.append([beat[-1][0] + 14400 * sr, beat[-1][1] + 14400 * last])
+    return {"song_beat": beat, **({"song_bps": bps} if len(bps) > 1 else {})}
+
+
 def _eq_auto(p: Project, d: Device, eng: str, label: str, warnings: list[str] | None) -> dict:
     """builtin:eq automation when it runs on SSL / Nova: the settings at each point, translated as its static
     settings are, become lanes of the plugin's own parameters (the text each shows), straight lines between."""
@@ -272,6 +288,10 @@ def _fx_spec(d: Device, p: Project, label: str = "", warnings: list[str] | None 
             params["delay_sec"] = params["time"] * 60.0 / p.tempo
             if (lane := _delay_lane(p, d, params)) is not None:
                 auto["delay_sec"] = lane
+        if d.name in inserts.CLOCKED:
+            clock = {"song_beat": 0.0, "song_bps": p.tempo / 60.0, "song_end": float(p.end)}
+            params.update({k: clock[k] for k in inserts.CLOCKED[d.name]})
+            auto.update({k: v for k, v in _clock_lanes(p).items() if k in inserts.CLOCKED[d.name]})
         if auto:
             out["auto"] = auto
         return out
@@ -322,6 +342,7 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
     guide: a level in dB for the picture's own sound (dialogue, effects) under the music, on a strip of its own
     that goes past the master straight to the output: heard while playing live, never in a render."""
     r = Renderer(p, progress)
+    r.multi_out = True  # the engine plays a split kit's outputs whichever renderer renders offline
     sr, tm = r.sr, r.tm
     warnings: list[str] = list(eqmap.warnings(p))
 
@@ -346,27 +367,31 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
         warnings.append("bus routing has a cycle; some buses were skipped")
 
     has_audio: set[str] = set()   # tracks with a signal before the fader (what a sidechain key can listen to)
-    key_ids = {kid for _o, _d, kid in sidechain_links(p)}
     tracks = []
 
     for t in sources:
+        # Mute and solo only switch the strip off at its fader: its instrument stays loaded and keeps being fed its
+        # notes, so a solo (or un-solo) is a flag the engine flips at once, never a reload of every other track's
+        # plugins (which took seconds and left freshly loaded instruments hanging notes past a stop).
         audible = (not t.mute) and t.id in playing
-        entry = {"id": t.id, "name": t.name, "kind": t.kind, "source": None, "fx": [], "on": audible}
-        if audible or t.id in key_ids:
+        entry = {"id": t.id, "name": t.name, "kind": strip_track(p, t).kind, "source": None, "fx": [], "on": audible}
+        try:
+            spec = r.track_spec(t)
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"track '{t.name}': {e}")
+            spec = None
+        if spec is not None:
             try:
-                spec = r.track_spec(t)
+                entry.update(strip_source(r, t, spec, warnings))
+                has_audio.add(t.id)
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"track '{t.name}': {e}")
-                spec = None
-            if spec is not None:
-                try:
-                    entry.update(strip_source(r, t, spec, warnings))
-                    has_audio.add(t.id)
-                except Exception as e:  # noqa: BLE001
-                    warnings.append(f"track '{t.name}': {e}")
-                    entry["source"], entry["fx"] = None, []
-        tr = (tracking or {}).get(t.id)
-        if tr and audible:
+                entry["source"], entry["fx"] = None, []
+        # the keyboard plays a split kit through the strips of its pieces
+        tr = (tracking or {}).get(t.feed["track"] if t.kind == "output" and entry["kind"] == "midi" else t.id)
+        if tr and kit_groups(p, t) == []:
+            tr = None
+        if tr:
             try:
                 _tracked(r, t, entry, tr, warnings)
                 has_audio.add(t.id)
@@ -377,7 +402,7 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
     for b in buses.values():
         ok = b.id in live_buses
         entry = {"id": b.id, "name": b.name, "kind": "bus", "source": None, "on": ok and not b.mute,
-                 "fx": fx_chain(p, b.fx, f"bus '{b.name}'", warnings) if ok and not b.mute else []}
+                 "fx": fx_chain(p, b.fx, f"bus '{b.name}'", warnings) if ok else []}
         tracks.append((b, entry))
 
     out_tracks = []
@@ -387,7 +412,8 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
                      pan_auto=[[smp(b), float(v)] for b, v in sorted(t.automation.get("pan", []))])
         dead_bus = t.kind == "bus" and t.id not in live_buses
         entry["out"] = "" if dead_bus else (t.output if t.output in buses else "master")
-        entry["sends"] = [] if dead_bus else [[s["to"], float(s.get("db", -12))] for s in t.sends if s.get("to") in buses]
+        entry["sends"] = [] if dead_bus else [[s["to"], float(s.get("db", -12)), *([True] if s.get("pre") else [])]
+                                              for s in t.sends if s.get("to") in buses]
         for d in entry["fx"]:
             if d.get("key") and d["key"] not in has_audio:
                 name = next((x.name for x in p.tracks if x.id == d["key"]), d["key"])
@@ -417,6 +443,7 @@ def build_spec(p: Project, progress=None, tracking: dict | None = None,
 def _tracked(r: Renderer, t: Track, entry: dict, tr: dict, warnings: list[str]) -> None:
     """Add what tracking needs to a strip: the interface input of an audio track, the keyboard on a MIDI track."""
     p = r.p
+    groups, t = kit_groups(p, t), strip_track(p, t)
     if t.kind == "audio" and t.input and (tr.get("arm") or tr.get("monitor")):
         entry["input"] = {"ch": [int(c) - 1 for c in t.input[:2]], "monitor": bool(tr.get("monitor"))}
         if tr.get("arm") and entry["source"] is not None:
@@ -426,7 +453,7 @@ def _tracked(r: Renderer, t: Track, entry: dict, tr: dict, warnings: list[str]) 
     elif t.kind == "midi" and t.instrument is not None and tr.get("arm"):
         if entry["source"] is None:  # no notes yet: load the instrument anyway, to be played
             spec = {**r._base(), "fx": [s for s in (resolve_device(d, p, False) for d in t.fx) if s],
-                    "instrument": resolve_device(t.instrument, p, True), "clips": []}
+                    "instrument": resolve_device(t.instrument, p, True, groups), "clips": []}
             entry.update(strip_source(r, t, spec, warnings))
         src = entry["source"]
         if src.get("type") == "stem":
@@ -435,6 +462,19 @@ def _tracked(r: Renderer, t: Track, entry: dict, tr: dict, warnings: list[str]) 
             return
         src["thru"] = True
         src["thru_from"] = int(tr.get("key") or 0)  # which keyboard (the engine's number for it; 0 = any)
+
+
+def loaded_places(p: Project, devices: list[Device]) -> list[int]:
+    """The places in an insert chain (0 = first) of the effects the engine loads, in its order: its ref
+    "<owner>/fx/<n>" is the n-th of these. A bypassed effect, or one that cannot be built, is not loaded."""
+    out = []
+    for i, d in enumerate(devices):
+        try:
+            if _fx_spec(d, p, "", []) is not None:
+                out.append(i)
+        except Exception:  # noqa: BLE001 - fx_chain leaves it out too
+            pass
+    return out
 
 
 def fx_chain(p: Project, devices: list[Device], label: str, warnings: list[str]) -> list[dict]:
@@ -464,6 +504,11 @@ def strip_source(r: Renderer, t: Track, spec: dict, warnings: list[str]) -> dict
     (Renderer.sfz_in_engine); everything else is hosted."""
     p, tm, sr = r.p, r.tm, r.sr
     inst = spec.get("instrument")
+    kind = t.kind
+    t = strip_track(p, t)
+    if t.kind == "output":  # an output of another strip's instrument (Session.cpp builds it after that strip)
+        return {"kind": "output", "of": spec["feed"]["track"], "bus": int(spec["feed"]["bus"]), "source": None,
+                "fx": fx_chain(p, t.fx, f"track '{t.name}'", warnings)}
     if t.kind == "audio":
         source = {"type": "stem", "file": _audio_stem(r, p, t, spec)}
     elif inst["type"] == "sfz" and r.sfz_in_engine:
@@ -482,13 +527,15 @@ def strip_source(r: Renderer, t: Track, spec: dict, warnings: list[str]) -> dict
         source = {**{k: inst.get(k) for k in ("type", "path", "shell", "state", "params", "name")},
                   "events": _events(p, t, tm, sr, int(inst.get("channel", 1)) - 1),
                   "channel": int(inst.get("channel", 1)) - 1}
+        if inst.get("outs"):
+            source["outs"] = True
     if t.kind != "audio" and t.instrument is not None and t.instrument.automation:
         where = f"track '{t.name}' instrument"
         if inst["type"] == "sfz":
-            warnings.append(f"{where}: an SFZ instrument has no settings to automate (use cc); automation ignored")
+            warnings.append(f"{where}: a sampled instrument has no settings to automate (use cc); automation ignored")
         elif auto := _auto(p, t.instrument, inst["type"] == "synth", where, warnings):
             source["auto"] = auto
-    return {"source": source, "fx": fx_chain(p, t.fx, f"track '{t.name}'", warnings)}
+    return {**({"kind": t.kind} if t.kind != kind else {}), "source": source, "fx": fx_chain(p, t.fx, f"track '{t.name}'", warnings)}
 
 
 # ---- the process ---------------------------------------------------------------------------------------------
@@ -504,15 +551,18 @@ class Engine:
     """A running engine process. Not thread-safe per call id; one caller at a time is the intended use."""
 
     def __init__(self, device: str | None = None, no_device: bool = False, per_sample: bool = False,
-                 on_event=None, threads: int | None = None, inputs: bool = False):
+                 on_event=None, threads: int | None = None, inputs: bool = False, standby: bool = False):
         """threads: how many threads compute the session's strips side by side (None: one per physical core but
-        one, at most 8). Offline renders that run several engines at once share the cores out between them."""
+        one, at most 8). Offline renders that run several engines at once share the cores out between them.
+        standby: prepared for real-time play, with no audio device until `call("device", ...)` opens one."""
         exe = engine_exe()
         if exe is None:
             raise EngineError("the live engine is not built: see engine/README.md")
         args = [str(exe)]
         if no_device:
             args.append("--no-device")
+        elif standby:
+            args.append("--standby")
         elif device:
             args += ["--device", device]
         if inputs and not no_device:
@@ -612,7 +662,9 @@ class Engine:
             self.ready.update(res["device"])  # the device may have changed rate to match the project
         # strips that have notes: a render in which one of them is silent started too early. Switched-off strips
         # count only when their audio is tapped (Engine.render's `taps`).
-        self.expect = {t["id"]: (t["name"], t["on"]) for t in spec["tracks"] if (t["source"] or {}).get("events")}
+        # An instrument split over its outputs ("outs") may be silent on its own strip: the ready probe hears it.
+        self.expect = {t["id"]: (t["name"], t["on"]) for t in spec["tracks"]
+                       if (t.get("source") or {}).get("events") and not (t.get("source") or {}).get("outs")}
         return res
 
     def play(self, from_sample: int | None = None, loop: bool | None = None) -> dict:
@@ -671,11 +723,11 @@ class Player:
     whatever edits it (an agent's tools, the editor, a take being accepted) is heard without stopping."""
 
     def __init__(self, path: str | Path, device: str | None = None, on_event=None, per_sample: bool | None = None,
-                 no_device: bool = False, guide: float | None = None):
+                 no_device: bool = False, guide: float | None = None, standby: bool = False):
         self.path = Path(path)
         self.guide = guide  # dB of the picture's own sound under the music (None: not heard); see build_spec
         # per_sample: built-in synths behave as in the offline render (what agents measure and what gets exported)
-        self.engine = Engine(device=device, no_device=no_device, on_event=on_event,
+        self.engine = Engine(device=device, no_device=no_device, on_event=on_event, standby=standby,
                              per_sample=synth_per_sample() if per_sample is None else per_sample)
         self.rev = -1
         self.project: Project | None = None

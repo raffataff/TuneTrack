@@ -1,0 +1,18 @@
+{
+ "id": "modo-drum-extreme-metalmatic",
+ "name": "Metalmatic",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "extreme",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum"
+ ],
+ "description": "MODO DRUM kit 'Metalmatic' (Extreme drums), GM mapping.",
+ "state": "modo-drum-extreme-metalmatic.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Extreme\\Metalmatic.mdrp",
+ "created": "2026-11-30 15:19",
+ "role": "drums"
+}

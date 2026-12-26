@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-black-oyster-push",
+ "name": "Black Oyster Push",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "black oyster"
+ ],
+ "description": "MODO DRUM kit 'Black Oyster Push' (BlackOyster drums), GM mapping.",
+ "state": "modo-drum-natural-black-oyster-push.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Black Oyster Push.mdrp",
+ "created": "2026-11-30 15:20",
+ "role": "drums"
+}

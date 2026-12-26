@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-natural-rock-custom-natural",
+ "name": "Rock Custom Natural",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "natural",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "rock custom"
+ ],
+ "description": "MODO DRUM kit 'Rock Custom Natural' (RockCustom drums), GM mapping.",
+ "state": "modo-drum-natural-rock-custom-natural.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Natural\\Rock Custom Natural.mdrp",
+ "created": "2026-11-30 15:24",
+ "role": "drums"
+}

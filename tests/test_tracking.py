@@ -181,7 +181,7 @@ def test_recording_round_a_loop_through_the_server(session, monkeypatch):
         st = server.live_stop()
         assert not st["recording"] and st["recorded"]["heard"] == {p.track("Gtr").id: [2]}
     finally:
-        server.live_off()
+        livehost.off()
     t = api.load().track("Gtr")
     clips = sorted(t.clips, key=lambda c: c.lane)
     assert [(c.lane, c.start, round(c.length, 3), c.muted) for c in clips] == \
@@ -324,7 +324,7 @@ def test_a_punch_stops_by_itself_and_the_old_pass_is_silent_under_it(session, mo
         st = livehost.state()
         assert not st["recording"] and not st["playing"] and st["done"]["recorded"]["clips"]
     finally:
-        server.live_off()
+        livehost.off()
     # the pre-roll plays the old pass (and the click), the punch silences it, and it is back after the punch out
     assert np.abs(out[BEAT:4 * BEAT]).max() > 0.05
     assert np.abs(out[4 * BEAT + 256:8 * BEAT]).max() == 0
@@ -457,7 +457,7 @@ def test_a_punch_with_the_loop_on_is_a_pass_each_time_round(session, monkeypatch
         st = server.live_stop()
         assert not st["recording"] and st["recorded"]["heard"] == {gtr: [2], keys: [2]}
     finally:
-        server.live_off()
+        livehost.off()
     clips = sorted(api.load().track("Gtr").clips, key=lambda c: c.lane)
     assert [(c.lane, c.start, round(c.length, 3), c.muted) for c in clips] == \
         [(1, 6.0, 4.0, True), (2, 6.0, 4.0, False), (3, 6.0, 2.0, True)]   # each round kept inside the punch only

@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-extreme-hip-hop-1",
+ "name": "Hip Hop 1",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "extreme",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "reference"
+ ],
+ "description": "MODO DRUM kit 'Hip Hop 1' (Reference drums), GM mapping.",
+ "state": "modo-drum-extreme-hip-hop-1.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Extreme\\Hip Hop 1.mdrp",
+ "created": "2026-11-30 15:19",
+ "role": "drums"
+}

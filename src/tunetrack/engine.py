@@ -5,32 +5,35 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import struct
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from . import analysis, config, eqmap, plugins
+from . import analysis, config, drumkits, eqmap, plugins
 from .model import Device, Project, Track, file_lock
 from .synths import fx_dsp, synth_dsp
 
 
 # ---- device resolution ------------------------------------------------------------------------------------
 
-def resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
+def resolve_device(dev: Device, p: Project, instrument: bool, groups: list[str] | None = None) -> dict | None:
     """Device -> fully resolved spec the worker can load (paths, states, compiled DSP text). Its automation rides
-    along as written (beats), so a changed lane renders the track again."""
-    spec = _resolve_device(dev, p, instrument)
+    along as written (beats), so a changed lane renders the track again. groups: only these pieces of a built-in kit."""
+    spec = _resolve_device(dev, p, instrument, groups)
     if spec is not None and dev.automation:
         spec["automation"] = dev.to_json().get("automation", {})
     return spec
 
 
-def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
+def _resolve_device(dev: Device, p: Project, instrument: bool, groups: list[str] | None = None) -> dict | None:
     if dev.bypass:
         return None
     if dev.type == "synth":
@@ -42,11 +45,15 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
             return {"type": "vst3", "path": entry["path"], "host": entry["host"], "shell": entry.get("shell"),
                     "state": None, "params": eqmap.translate(eng, dev.params)[0], "name": entry["name"]}
     if dev.type == "builtin":
-        spec = {"type": "faust", "dsp": fx_dsp(dev.name, dev.params, p.tempo)}
+        spec = {"type": "faust", "dsp": fx_dsp(dev.name, dev.params, p.tempo, song_end=p.end)}
         if dev.sidechain and not instrument:
             spec["dsp_sc"] = fx_dsp(dev.name, dev.params, p.tempo, sidechain=True)
             spec["sidechain"] = dev.sidechain  # a track id; Renderer swaps it for the key track's render
         return spec
+    if dev.type in ("kit", "drum"):  # worked out once, then a sampled instrument like any other
+        build = drumkits.build_kit if dev.type == "kit" else drumkits.build_keys
+        only = {"groups": groups} if dev.type == "kit" and groups is not None else {}
+        return {"type": "sfz", "path": str(build(dev.name, dev.params, **only).resolve())}
     if dev.type == "sfz":
         path = Path(dev.name)
         if not path.is_absolute():
@@ -68,6 +75,11 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
             state = str(sfile) if sfile and sfile.exists() else None
             if meta.get("channel"):  # a slot of a multitimbral plugin (HALion: slot N listens on channel N)
                 extra["channel"] = int(meta["channel"])
+        if dev.state:  # what was set in the plugin's window for this device
+            own = device_state_path(p, dev.state)
+            if not Path(own).exists():
+                raise FileNotFoundError(f"{dev.name}: its saved settings are missing ({dev.state})")
+            state = own
         entry = plugins.resolve(name)
         if instrument and entry["kind"] != "instrument":
             raise ValueError(f"{entry['name']} is an effect, not an instrument")
@@ -76,6 +88,48 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
         return {"type": "vst3", "path": entry["path"], "host": entry["host"], "shell": entry.get("shell"),
                 "state": state, "params": dev.params, "name": entry["name"], **extra}
     raise ValueError(f"Unknown device type {dev.type!r}")
+
+
+def outputs_of(p: Project, t: Track) -> list[Track]:
+    """The output tracks fed by `t`'s instrument (a drum kit split into its pieces), in track order."""
+    return [x for x in p.tracks if x.kind == "output" and (x.feed or {}).get("track") == t.id]
+
+
+def kit_groups(p: Project, t: Track) -> list[str] | None:
+    """The groups (drumkits.GROUPS) of a split built-in kit that strip `t` plays: an output track its own, the kit's
+    own track what has no output track. None for any other track: it plays all its instrument has."""
+    if t.kind == "output":
+        src = next((x for x in p.tracks if x.id == (t.feed or {}).get("track")), None)
+        if src is None or src.instrument is None or src.instrument.type != "kit":
+            return None
+        return [g for g in [(t.feed or {}).get("group")] if g in drumkits.GROUPS]
+    if t.kind != "midi" or t.instrument is None or t.instrument.type != "kit" or not (outs := outputs_of(p, t)):
+        return None
+    out = {(x.feed or {}).get("group") for x in outs}
+    return [g for g in drumkits.GROUPS if g not in out]
+
+
+def strip_track(p: Project, t: Track) -> Track:
+    """The track as its strip plays it. Each strip of a split built-in kit is an instrument track of its own, with
+    the kit's notes for its pieces; any other track is itself."""
+    groups = kit_groups(p, t)
+    if groups is None:
+        return t
+    src = t if t.kind == "midi" else p.track(t.feed["track"])
+    notes = drumkits.group_notes(groups)
+    clips = [replace(c, notes=[n for n in c.notes if n.pitch in notes]) for c in src.clips]
+    return replace(t, kind="midi", instrument=src.instrument, clips=clips)
+
+
+def feeds_outputs(spec: dict | None) -> bool:
+    """True when a track's render spec plays its instrument with the outputs switched on."""
+    return bool(((spec or {}).get("instrument") or {}).get("outs"))
+
+
+def device_state_path(p: Project, rel: str) -> str:
+    """The file a device's own state (Device.state) is kept in, spelt as every spec gives it: the live engine
+    keeps a plugin playing across reloads only while its state file's name stays the same."""
+    return str(Path(p.root) / rel)
 
 
 def offline_backend() -> str:
@@ -202,7 +256,7 @@ def audio_track_input(p: Project, t: Track, n: int) -> np.ndarray:
         f = Path(c.file)
         if not f.is_absolute():
             f = p.root / f
-        if c.bpm or c.pitch:
+        if c.bpm or c.pitch or c.warp:
             start = int(round(tm.sec(c.start) * sr))
             seg = _stretched_clip(p, c, f, tm, sr)
             if seg is None:
@@ -228,6 +282,9 @@ def audio_track_input(p: Project, t: Track, n: int) -> np.ndarray:
     return buf
 
 
+TAIL_FLOOR_DB = -80.0  # a one-shot's sound has died away once the master stays this far under its peak
+TAIL_HOLD = 1.0  # seconds kept after it has, so nothing that lingers is cut
+TAIL_FADE = 0.5  # seconds faded out at the very end (all of it already under the floor): no click
 _STRETCH_PAD = 0.25  # seconds of source context either side of a tempo segment, dropped after stretching
 _STRETCH_XF = 0.01  # crossfade where two tempo segments meet
 
@@ -308,21 +365,51 @@ def _rescale(y: np.ndarray, r: float) -> np.ndarray:
     return resample_poly(y, q.numerator, q.denominator, axis=1).astype(np.float32)
 
 
-def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch: float) -> np.ndarray:
+_PIECES: "OrderedDict[tuple, np.ndarray]" = OrderedDict()  # stretched warp pieces, most recent last
+_PIECES_MAX = 2 * 48000 * 240  # samples kept (about 4 stereo minutes)
+_WARP_QUICK = 2.0  # seconds: a warp piece shorter than this skips the rate calibration (its error is under ~6 ms)
+_WARP_XF = 0.001  # seconds: the crossfade into a piece that starts on a hit (short: the stretcher smears a hit a
+_WARP_LEAD = 0.00025  # little back in time, so only the last moment before it may come from that piece) and how
+#                       long before the hit it ends
+
+
+def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch: float,
+                  marked: frozenset | set = frozenset(), ck: str | None = None, head: int = 0,
+                  tail: int = 0) -> np.ndarray:
     """Rubber Band stretch. Each constant-tempo segment is stretched on its own with a constant factor (exact
     timing; a per-sample factor array lags tempo steps by tens of ms) and the pieces crossfade at the seams.
-    Rubber Band's rate error is measured once per factor and pitch and resampled away."""
+    Rubber Band's rate error is measured once per factor and pitch and resampled away.
 
-    def run(x, f):
+    Warp markers (warp.plan): `marked` pieces start at a marker, on a hit; the crossfade into one ends just before
+    the hit so the hit itself is never a blend of two pieces. ck (the source's cache key) keeps each stretched
+    piece in memory, so moving one marker only stretches the pieces either side of it again. head/tail: samples
+    of src before the first piece and after the last one, there only as context (a hit right at the start would
+    otherwise be the first thing the stretcher hears, and comes out softened)."""
+
+    def run(x, f, lo=0, hi=0):
         if abs(f - 1) < 1e-12 and not pitch:
             return x
-        nudge, d = _stretch_cal(sr, f, pitch)
-        y = _rubberband(x, sr, f, pitch + nudge)
-        return _rescale(y, 1 + d) if abs(d) > 1e-5 else y
-    if len(segs) == 1:
-        return run(src, segs[0][1])
+        key = (ck, lo, hi, round(f, 12), pitch) if ck else None
+        if key in _PIECES:
+            _PIECES.move_to_end(key)
+            return _PIECES[key]
+        if ck and x.shape[1] / f < _WARP_QUICK * sr:
+            y = _rubberband(x, sr, f, pitch)
+        else:
+            nudge, d = _stretch_cal(sr, f, pitch)
+            y = _rubberband(x, sr, f, pitch + nudge)
+            y = _rescale(y, 1 + d) if abs(d) > 1e-5 else y
+        if key:
+            _PIECES[key] = y
+            n = sum(v.size for v in _PIECES.values())
+            while n > _PIECES_MAX and len(_PIECES) > 1:
+                n -= _PIECES.popitem(last=False)[1].size
+        return y
+    if len(segs) == 1 and not head and not tail:
+        return run(src, segs[0][1], 0, src.shape[1])
     L = src.shape[1]
-    bounds = [i for i, _ in segs] + [L]
+    segs = [(i + head, f) for i, f in segs]
+    bounds = [i for i, _ in segs] + [L - tail]
     outs = [0.0]
     for k, (i0, f) in enumerate(segs):
         outs.append(outs[-1] + (bounds[k + 1] - i0) / f)
@@ -330,11 +417,19 @@ def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch
     out = np.zeros((2, total), np.float32)
     pad, h = int(_STRETCH_PAD * sr), max(1, int(_STRETCH_XF * sr / 2))
     last = len(segs) - 1
+    # each seam's crossfade: (first output sample, length); one into a hit ends just before it
+    xf = [(0, 0)] + [(int(round(outs[k])) - int(_WARP_LEAD * sr) - int(_WARP_XF * sr), int(_WARP_XF * sr))
+                     if k in marked else (int(round(outs[k])) - h, 2 * h) for k in range(1, len(segs))] + [(total, 0)]
+    prev = None  # (first output sample, samples) of the piece placed last
     for k, (i0, f) in enumerate(segs):
         lo, hi = max(0, i0 - pad), min(L, bounds[k + 1] + pad)
-        y = run(src[:, lo:hi], f)
-        g0 = 0 if k == 0 else max(0, int(round(outs[k])) - h)
-        g1 = total if k == last else min(total, int(round(outs[k + 1])) + h)
+        if k + 1 in marked:  # the next piece starts on a hit: silence after this one, not the hit, or the
+            hi = bounds[k + 1]  # stretcher smears a faint copy of the hit in before it (pre-echo)
+            y = run(np.pad(src[:, lo:hi], ((0, 0), (0, pad))), f, lo, -hi)
+        else:
+            y = run(src[:, lo:hi], f, lo, hi)
+        g0 = 0 if k == 0 else max(0, xf[k][0])
+        g1 = total if k == last else min(total, sum(xf[k + 1]))
         if g1 <= g0:
             continue
         y0 = int(round((i0 - lo) / f - outs[k])) + g0  # index in y of output sample g0
@@ -342,26 +437,47 @@ def _time_stretch(src: np.ndarray, sr: int, segs: list[tuple[int, float]], pitch
         a, b = max(0, y0), min(y.shape[1], y0 + g1 - g0)
         if b > a:
             piece[:, a - y0:b - y0] = y[:, a:b]
-        w = np.ones(g1 - g0, np.float32)
-        m = min(2 * h, g1 - g0)
-        if k > 0:
-            w[:m] = np.linspace(0, 1, 2 * h, dtype=np.float32)[:m]
-        if k < last:
-            w[-m:] = np.linspace(1, 0, 2 * h, dtype=np.float32)[-m:]
-        out[:, g0:g1] += piece * w[None, :]
+        out[:, g0:g1] = piece
+        if prev is not None:
+            e = min(g0 + xf[k][1], g1, prev[0] + prev[1].shape[1])
+            if e > g0:
+                out[:, g0:e] = _xfade(prev[1][:, g0 - prev[0]:e - prev[0]], piece[:, :e - g0], xf[k][1])
+        prev = (g0, piece)
     return out
+
+
+def _xfade(a: np.ndarray, b: np.ndarray, n: int) -> np.ndarray:
+    """a fading into b over n samples (a and b are its first samples). Two stretched pieces of the same sound are
+    only partly in phase, so a plain linear crossfade dips: the gains are raised by how alike the two are, which
+    keeps the level steady (a correlation-compensated crossfade)."""
+    t = np.linspace(0, 1, n, dtype=np.float32)[:a.shape[1]]
+    den = float(np.sqrt(np.sum(a * a) * np.sum(b * b)))
+    rho = min(1.0, max(-0.6, float(np.sum(a * b)) / den)) if den > 1e-12 else 1.0
+    g = 1 / np.sqrt(np.maximum((1 - t) ** 2 + t ** 2 + 2 * rho * t * (1 - t), 0.25))
+    return (a * (1 - t) + b * t) * g
 
 
 def _stretch_key(c, f: Path, tm, sr: int) -> str:
     """The cache key of a stretched audio clip (cache/stretch-<key>.wav)."""
     import pedalboard
     span = int(round((tm.sec(c.end) - tm.sec(c.start)) * sr))
-    src_len, segs = _stretch_plan(c, tm, sr)
+    src_len, segs, marked = _plan(c, tm, sr)
     st = f.stat()
-    return hashlib.sha1(json.dumps({"file": str(f.resolve()), "mtime": st.st_mtime_ns, "size": st.st_size,
-                                    "offset": c.offset, "src": src_len, "bpm": c.bpm, "pitch": c.pitch, "sr": sr,
-                                    "segs": segs, "span": span, "pedalboard": pedalboard.__version__, "v": 1},
-                                   sort_keys=True).encode()).hexdigest()[:20]
+    what = {"file": str(f.resolve()), "mtime": st.st_mtime_ns, "size": st.st_size, "offset": c.offset,
+            "src": src_len, "bpm": c.bpm, "pitch": c.pitch, "sr": sr, "segs": segs, "span": span,
+            "pedalboard": pedalboard.__version__, "v": 1}
+    if c.warp:
+        what.update(marked=sorted(marked), ctx=_STRETCH_PAD)
+    return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def _plan(c, tm, sr: int) -> tuple[int, list[tuple[int, float]], set[int]]:
+    """_stretch_plan, or warp.plan for a clip with hit markers: (source samples, pieces, pieces at a marker)."""
+    if c.warp:
+        from . import warp
+        return warp.plan(tm, c, sr)
+    n, segs = _stretch_plan(c, tm, sr)
+    return n, segs, set()
 
 
 def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
@@ -373,7 +489,7 @@ def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
     span = int(round((tm.sec(c.end) - tm.sec(c.start)) * sr))
     if span <= 0:
         return None
-    src_len, segs = _stretch_plan(c, tm, sr)
+    src_len, segs, marked = _plan(c, tm, sr)
     passthrough = not c.pitch and all(abs(x - 1.0) < 1e-12 for _, x in segs)
 
     def fit(y: np.ndarray) -> np.ndarray:
@@ -396,7 +512,15 @@ def _stretched_clip(p: Project, c, f: Path, tm, sr: int) -> np.ndarray | None:
         src = np.pad(src, ((0, 0), (0, src_len - src.shape[1])))
     if passthrough:
         return fit(src.copy())
-    y = fit(_time_stretch(src, sr, segs, c.pitch))
+    ck, head = None, 0
+    if c.warp:  # context either side, from the file where it has some
+        st, head = f.stat(), int(_STRETCH_PAD * sr)
+        ck = f"{f.resolve()}|{st.st_mtime_ns}|{st.st_size}|{sr}|{a - head}"
+        pre = data[:, max(0, a - head):a]
+        post = data[:, a + src_len:a + src_len + head]
+        src = np.concatenate([np.zeros((2, head - pre.shape[1]), np.float32), pre, src, post,
+                              np.zeros((2, head - post.shape[1]), np.float32)], axis=1)
+    y = fit(_time_stretch(src, sr, segs, c.pitch, marked, ck, head, head))
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(f"{out.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part.wav")
     try:
@@ -425,10 +549,14 @@ def _pan(audio: np.ndarray, pan) -> np.ndarray:
 
 
 def limiter(audio: np.ndarray, sr: int, ceiling_db: float = -1.0, lookahead_ms: float = 5.0) -> tuple[np.ndarray, float]:
-    """Brick-wall lookahead limiter (no overs at sample level). Returns (audio, max gain reduction dB)."""
+    """Brick-wall lookahead limiter: the true peak (between the samples too) stays at or under the ceiling.
+    Returns (audio, max gain reduction dB)."""
     from scipy.ndimage import minimum_filter1d, uniform_filter1d
     ceil = 10 ** (ceiling_db / 20)
     peak = np.abs(audio).max(axis=0)
+    if float(peak.max(initial=0)) <= ceil / 4:  # 12 dB under: nothing between the samples gets there
+        return audio, 0.0
+    peak = np.maximum(peak, analysis.true_peak_env(audio))
     req = np.minimum(1.0, ceil / np.maximum(peak, 1e-9))
     if req.min() >= 1.0:
         return audio, 0.0
@@ -438,7 +566,10 @@ def limiter(audio: np.ndarray, sr: int, ceiling_db: float = -1.0, lookahead_ms: 
     g = minimum_filter1d(g, size=hold, mode="nearest", origin=(hold - 1) // 2)  # hold ~30 ms after each peak
     g = uniform_filter1d(g, size=L, mode="nearest")
     g = np.minimum(g, req)
-    return (audio * g[None, :]).astype(np.float32), float(-20 * math.log10(max(g.min(), 1e-9)))
+    out = (audio * g[None, :]).astype(np.float32)
+    # a moving gain reshapes the wave a little, which can leave a peak a hair over: take that off the whole
+    trim = min(1.0, ceil / max(analysis.true_peak(out), 1e-9))
+    return (out * np.float32(trim)), float(-20 * math.log10(max(g.min() * trim, 1e-9)))
 
 
 def write_audio(path: Path, audio: np.ndarray, sr: int, fmt: str = "wav", bits: int = 24,
@@ -542,6 +673,8 @@ class Renderer:
             self.by = engine_stamp()
             self.sfz_in_engine = engine_plays_sfz()
         self._fx_eng = None  # the engine bus and master chains render in, kept for one run() or export()
+        # an instrument's extra outputs (a split MODO DRUM kit) play only in the engine; live.build_spec sets it
+        self.multi_out = self.backend == "engine"
 
     def _worker_only(self, spec: dict) -> bool:
         """A job the worker renders whoever renders the rest: an SFZ instrument with no inserts, when the engine
@@ -593,13 +726,22 @@ class Renderer:
         """Resolved, hashable description of everything that affects a track's pre-fader audio."""
         fx = [s for s in (resolve_device(d, self.p, False) for d in t.fx) if s]
         spec = {**self._base(), "fx": fx}
+        groups, t = kit_groups(self.p, t), strip_track(self.p, t)
         if t.kind == "midi":
             if not t.instrument or not any(c.notes for c in t.clips if not c.muted):
                 return None
-            spec["instrument"] = resolve_device(t.instrument, self.p, True)
+            spec["instrument"] = self._split(t, resolve_device(t.instrument, self.p, True, groups))
             spec["clips"] = [c.to_json() for c in t.clips if not c.muted]
             for c in spec["clips"]:
                 c.pop("name", None), c.pop("color", None), c.pop("id", None)
+        elif t.kind == "output":
+            # one output of another track's instrument: what that instrument plays, heard on output `bus`
+            feed = t.feed or {}
+            src = next((x for x in self.p.tracks if x.id == feed.get("track")), None)
+            ps = self.track_spec(src) if src is not None and src.kind == "midi" else None
+            if not feeds_outputs(ps):
+                return None
+            spec.update(instrument=ps["instrument"], clips=ps["clips"], feed={"track": src.id, "bus": int(feed.get("bus", 1))})
         elif t.kind == "audio":
             clips = [c for c in t.clips if not c.muted and c.kind == "audio"]
             if not clips:
@@ -607,6 +749,26 @@ class Renderer:
             spec["clips"] = [{**c.to_json(), "mtime": (self.p.root / c.file).stat().st_mtime_ns
                               if c.file and (self.p.root / c.file).exists() else None} for c in clips]
         return spec
+
+    def _split(self, t: Track, inst: dict | None) -> dict | None:
+        """A MODO DRUM kit with output tracks: its state routed so each group plays on its output (modo.route_state),
+        and its outputs switched on ("outs"). A state already routed so (one saved from the plugin's window) is used
+        as it is, so the plugin is not reloaded."""
+        outs = {x.feed["group"]: int(x.feed.get("bus", 1)) for x in outputs_of(self.p, t) if (x.feed or {}).get("group")}
+        if not outs or not self.multi_out or not inst or inst.get("type") != "vst3" \
+                or "modo drum" not in str(inst.get("name", "")).lower() or not inst.get("state"):
+            return inst
+        from . import modo
+        raw = Path(inst["state"]).read_bytes()
+        want, _notes = modo.route_state(raw, outs)
+        if modo.routing(want) == modo.routing(raw):
+            return {**inst, "outs": True}
+        f = self.cache / f"modo-split-{hashlib.sha1(want).hexdigest()[:16]}.state"
+        if not f.exists():
+            tmp = f.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(want)
+            os.replace(tmp, f)
+        return {**inst, "state": str(f), "outs": True}
 
     def render_track(self, t: Track, spec: dict) -> tuple[np.ndarray, dict]:
         """A track's audio before the fader (instrument and inserts), from the cache or rendered now."""
@@ -636,6 +798,7 @@ class Renderer:
 
     def _worker_track(self, t: Track, spec: dict, key: str, part: Path) -> dict:
         """Render one track in a worker process (DawDreamer, or the SFZ player) into `part`."""
+        t = strip_track(self.p, t)
         job = {k: v for k, v in spec.items() if k not in ("clips",)}
         job["fx"] = self._job_fx(spec.get("fx", []))
         job["out"] = str(part)
@@ -687,15 +850,12 @@ class Renderer:
         jobs = {t.id: (t, spec, part) for t, spec, part in batch}
         strips: dict[str, dict] = {}
 
-        # when the engine does not play SFZ itself, what the worker renders goes first and in parallel: SFZ tracks
-        # without inserts (finished here) and the dry SFZ stems the engine plays under the inserts of the others
+        # when the engine does not play SFZ itself, the worker first renders, in parallel, the dry SFZ stems the
+        # engine plays under these tracks' inserts (one without inserts never gets here: _worker_only)
         def worker_side(tid: str) -> None:
-            t, spec, part = jobs[tid]
+            t, spec, _part = jobs[tid]
             try:
-                if self._worker_only(spec):
-                    out["tracks"][tid] = self._worker_track(t, spec, self.key(spec), part)
-                else:
-                    self.render_track(t, {**spec, "fx": []})
+                self.render_track(t, {**spec, "fx": []})
             except Exception as e:  # noqa: BLE001
                 out["tracks"][tid] = {"error": str(e)}
 
@@ -705,7 +865,7 @@ class Renderer:
                 list(ex.map(worker_side, sfz))
         for tid, (t, spec, part) in jobs.items():
             if tid in out["tracks"]:
-                continue  # finished by the worker, or failed there
+                continue  # failed in the worker
             w: list[str] = []
             try:
                 strips[tid] = {"id": tid, "name": t.name, "kind": t.kind, **live.strip_source(self, t, spec, w)}
@@ -715,6 +875,21 @@ class Renderer:
                 out["tracks"][tid] = {"error": str(e)}
         if not strips:
             return out
+        # an output track needs the instrument it comes from in its engine: that track joins the batch, untapped,
+        # when it is not rendered itself (cached, or not heard)
+        extra: set[str] = set()
+        for tid, s in list(strips.items()):
+            of = s.get("of")
+            if s.get("kind") != "output" or not of or of in strips:
+                continue
+            try:
+                src = next(x for x in self.p.tracks if x.id == of)
+                strips[of] = {"id": of, "name": src.name, "kind": src.kind,
+                              **live.strip_source(self, src, self.track_spec(src), [])}
+                extra.add(of)
+            except Exception as e:  # noqa: BLE001
+                out["tracks"][tid] = {"error": f"its instrument track did not load: {e}"}
+                del strips[tid]
 
         # groups: a track and every track whose audio keys one of its inserts render in one engine
         parent = {tid: tid for tid in strips}
@@ -726,17 +901,23 @@ class Renderer:
             return x
 
         keys: dict[str, str] = {}  # key track id -> stem file, for keys rendered earlier
+        same = {self.key_fp[tid]: tid for tid in strips if tid in self.key_fp}
         for tid, s in strips.items():
             for d in s["fx"]:
                 kid = d.get("key")
                 if not kid or kid == "silent":
                     continue
+                if kid not in strips and self.key_fp.get(kid) in same:
+                    kid = d["key"] = same[self.key_fp[kid]]  # an identical track renders for both (_run_engine)
                 if kid in strips:
                     parent[find(kid)] = find(tid)
                 elif (f := self._key_stem(kid)) is not None:
                     keys[kid] = f
                 else:
                     d["key"] = "silent"
+        for tid, s in strips.items():
+            if s.get("kind") == "output" and s.get("of") in strips:
+                parent[find(tid)] = find(s["of"])
         groups: dict[str, list[str]] = {}
         for tid in strips:
             groups.setdefault(find(tid), []).append(tid)
@@ -745,7 +926,7 @@ class Renderer:
         self._engine_threads = engine_threads(workers)
         loads: list[list[str]] = [[] for _ in range(workers)]
         cost = {"vst3": 3, "sfz": 2}
-        weight = lambda ids: sum(cost.get(strips[i]["source"].get("type"), 1) for i in ids)  # noqa: E731
+        weight = lambda ids: sum(cost.get((strips[i].get("source") or {}).get("type"), 1) for i in ids)  # noqa: E731
         for ids in sorted(groups.values(), key=weight, reverse=True):
             min(loads, key=weight).extend(ids)
 
@@ -756,8 +937,11 @@ class Renderer:
                 if any(d.get("key") == kid for i in ids for d in strips[i]["fx"]):
                     group.append({"id": kid, "name": kid, "kind": "audio", "source": {"type": "stem", "file": f},
                                   "fx": []})
-            res = self._engine_render(self._engine_spec(group), {i: jobs[i][2] for i in ids}, names, None)
+            res = self._engine_render(self._engine_spec(group), {i: jobs[i][2] for i in ids if i not in extra},
+                                      names, None)
             for i in ids:
+                if i in extra:
+                    continue
                 info = out["tracks"][i]
                 if res.get("error"):
                     info["error"] = res["error"]
@@ -901,12 +1085,20 @@ class Renderer:
             report["sidechains"] = [f"{o}: {d.label()} <- {names.get(kid, kid)}" for o, d, kid in keyed]
         report["warnings"] += sidechain_switch_warnings(p)
         report["warnings"] += eqmap.warnings(p)
+        if not self.multi_out:
+            for t in sources:
+                if t.kind == "midi" and outputs_of(p, t) and kit_groups(p, t) is None:
+                    report["warnings"].append(
+                        f"track '{t.name}' plays its whole kit on its own strip and its output tracks are silent: "
+                        f"the '{self.backend}' renderer has no multi-out (the engine has)")
         specs = {}
+        missing: list[str] = []  # tracks with notes that are not in the mix: first in the warnings, and `missing`
         for t in audible + key_only:
             try:
                 s = self.track_spec(t)
             except Exception as e:  # noqa: BLE001 - one broken track shouldn't stop the mix
-                report["warnings"].append(f"track '{t.name}': {e}")
+                missing.append(f"track '{t.name}': {e}")
+                report.setdefault("missing", []).append(t.name)
                 continue
             if s is not None:
                 specs[t.id] = s
@@ -920,7 +1112,8 @@ class Renderer:
             for t, audio, info, err in results:
                 if err:
                     self.failed.add(t.id)
-                    report["warnings"].append(f"track '{t.name}' failed to render: {err}")
+                    missing.append(f"track '{t.name}' failed to render: {err}")
+                    report.setdefault("missing", []).append(t.name)
                     continue
                 for w in info.get("warnings", []):
                     report["warnings"].append(f"track '{t.name}': {w}")
@@ -929,14 +1122,16 @@ class Renderer:
                 pre[t.id] = audio
                 report["tracks"][t.name] = {"render": "cached" if info["cached"] else f"{info.get('seconds')}s",
                                             **analysis.stem_stats(audio)}
-                if float(np.abs(audio).max(initial=0)) < 1e-4:
+                if float(np.abs(audio).max(initial=0)) < 1e-4 and not feeds_outputs(specs.get(t.id)):
                     report["warnings"].append(
                         f"track '{t.name}' rendered SILENT though it has notes - instrument loaded no sound "
                         f"(empty plugin slot? capture a patch with a program loaded) or notes out of its range")
             self.pre = pre
             self.master, self.post = self.mix(pre, report)
+            report["warnings"] += over_warnings(self.p, pre, self.post)
         finally:
             self.close()
+            report["warnings"][:0] = [f"TRACK MISSING FROM THE MIX: {m}" for m in missing]
         report["render_seconds"] = round(time.time() - t0, 1)
         self.report = report
         return report
@@ -968,14 +1163,30 @@ class Renderer:
     def _run_engine(self, todo: list[Track], specs: dict[str, dict], report: dict) -> list:
         """(track, audio, info, error) per track: cached renders read, every other track rendered in one engine
         batch (keys and the tracks they key in the same graph, so no rounds). Each cache file is locked while it
-        is rendered, in name order so that two processes cannot wait on each other."""
+        is rendered, in name order so that two processes cannot wait on each other. A lock is not re-entrant, so
+        nothing here may ask for a file twice: tracks exactly alike share one render, and what the worker renders
+        whole (_worker_only) is done before, as it may be the dry stem of a track in the batch too."""
         from contextlib import ExitStack
         keys = {t.id: self.key(specs[t.id]) for t in todo}
         cached = {t.id for t in todo if (self.cache / f"{keys[t.id]}.wav").exists()}
         infos: dict[str, dict] = {}
+        first: dict[str, Track] = {}  # cache key -> the track that renders it
+        for t in todo:
+            if t.id not in cached:
+                first.setdefault(keys[t.id], t)
+
+        def alone(t: Track) -> None:
+            try:
+                infos[t.id] = self.render_track(t, specs[t.id])[1]
+            except Exception as e:  # noqa: BLE001
+                infos[t.id] = {"error": str(e)}
+
+        if solo := [t for t in first.values() if self._worker_only(specs[t.id])]:
+            with ThreadPoolExecutor(max_workers=max(1, int(config.load_config().get("render_workers", 4)))) as ex:
+                list(ex.map(alone, solo))
         with ExitStack() as stack:
             batch = []
-            for t in sorted((t for t in todo if t.id not in cached), key=lambda t: keys[t.id]):
+            for t in sorted((t for t in first.values() if t.id not in infos), key=lambda t: keys[t.id]):
                 part = stack.enter_context(_cache_entry(self.cache / f"{keys[t.id]}.wav"))
                 if part is None:  # another process rendered it while we waited
                     cached.add(t.id)
@@ -983,14 +1194,15 @@ class Renderer:
                     batch.append((t, specs[t.id], part))
             if batch:
                 res = self._engine_tracks(batch)
-                infos = res["tracks"]
+                infos.update(res["tracks"])
                 report["warnings"] += res["warnings"]
                 for t, _spec, part in batch:
                     if infos.get(t.id, {}).get("error"):
                         part.unlink(missing_ok=True)  # whatever a failed render left must not become the cache
         out = []
         for t in todo:
-            info = {"cached": t.id in cached, "key": keys[t.id], **infos.get(t.id, {})}
+            by = first.get(keys[t.id], t).id
+            info = {"cached": by in cached, "key": keys[t.id], **infos.get(by, {})}
             if info.get("error"):
                 out.append((t, None, None, info["error"]))
                 continue
@@ -1047,7 +1259,7 @@ class Renderer:
             out = _pan(audio * (10 ** (np.asarray(vol) / 20)), pan)
             return out.astype(np.float32)
 
-        def route(t: Track, sig: np.ndarray, master: np.ndarray):
+        def route(t: Track, sig: np.ndarray, master: np.ndarray, dry: np.ndarray):
             target = t.output if t.output in buses else "master"
             if target == "master":
                 master += sig
@@ -1055,13 +1267,14 @@ class Renderer:
                 bus_in[target] += sig
             for s in t.sends:
                 if s.get("to") in buses:
-                    bus_in[s["to"]] += sig * 10 ** (float(s.get("db", -12)) / 20)
+                    # a pre-fader send leaves before the fader and the pan
+                    bus_in[s["to"]] += (dry if s.get("pre") else sig) * np.float32(10 ** (float(s.get("db", -12)) / 20))
 
         master = np.zeros((2, self.n), dtype=np.float32)
         for t in sources:
             if t.id in pre:
                 post[t.id] = fader(t, pre[t.id])
-                route(t, post[t.id], master)
+                route(t, post[t.id], master, pre[t.id])
         # buses in dependency order (a bus may feed another bus)
         done: set[str] = set()
         for _ in range(len(buses) + 1):
@@ -1080,7 +1293,7 @@ class Renderer:
                     sig = self.render_fx(sig, b.fx, f"bus{bid}", f"bus '{b.name}'",
                                          report["warnings"] if report is not None else None)
                 post[bid] = fader(b, sig)
-                route(b, post[bid], master)
+                route(b, post[bid], master, sig)
                 done.add(bid)
         if len(done) < len(buses) and report is not None:
             report["warnings"].append("bus routing has a cycle; some buses were skipped")
@@ -1113,19 +1326,30 @@ class Renderer:
             le = int(round(self.tm.sec(p.loop["end"]) * sr))
             mode = loop if loop in ("loop", "intro+loop") else ("intro+loop" if ls > 0 else "loop")
 
-        end_sample = None
+        end_sample, fade_n = None, int(0.05 * sr)
         if mode == "off":
-            # cut after the musical end once the master's tails have died away; stems use the same length
+            # Let every release, reverb and ambience ring out: cut TAIL_HOLD s after the last sample above
+            # TAIL_FLOOR_DB under the master's peak (the level normalisation will bring to the ceiling), then fade.
+            # p.tail is only the longest it may ring past the end. Stems use the same length.
             env = np.abs(self.master).max(axis=0)
-            nz = np.nonzero(env > 10 ** (-70 / 20))[0]
+            peak = float(env.max(initial=0.0))
+            nz = np.nonzero(env > peak * 10 ** (TAIL_FLOOR_DB / 20))[0] if peak > 0 else np.array([], int)
             music_end = int(round(self.tm.sec(p.end) * sr))
             hard_end = int(round((self.tm.sec(p.end) + p.tail) * sr))
-            end_sample = min(self.n, hard_end, max(music_end, (nz[-1] + 1) if len(nz) else 0) + int(0.05 * sr))
+            last = max(music_end, (nz[-1] + 1) if len(nz) else 0)
+            end_sample = min(self.n, hard_end, last + int(TAIL_HOLD * sr))
+            # the fade covers only what follows the last sound, never the music itself (50 ms at least)
+            fade_n = max(int(0.05 * sr), min(int(TAIL_FADE * sr), end_sample - last))
+            rep["tail_s"] = round(max(0, end_sample - music_end) / sr, 2)
+            if len(nz) and nz[-1] + 1 >= min(self.n, hard_end):
+                rep.setdefault("warnings", []).append(
+                    f"the tail was still sounding when the render hit its {p.tail:g} s limit: raise tail with "
+                    "project_set(tail=...) to let it ring out")
 
         def shape(sig: np.ndarray) -> np.ndarray:
             if mode == "off":
                 sig = sig[:, :end_sample].copy()
-                k = min(int(0.05 * sr), sig.shape[1])
+                k = min(fade_n, sig.shape[1])
                 sig[:, -k:] *= np.linspace(1, 0, k)[None, :]
                 return sig
             return loop_wrap(sig, ls, le, keep_intro=(mode == "intro+loop"))
@@ -1195,7 +1419,12 @@ class Renderer:
         rep["limiter_max_reduction_db"] = round(gr, 1)
         if gr > 4:
             rep["warnings"].append(f"master limiter reduced up to {gr:.1f} dB: mix is peaky; lower the loudest parts or raise target headroom")
-        rep["mix"] = analysis.audio_report(mix, sr)
+        from . import styles
+        try:
+            style = styles.blend(p.brief)
+        except Exception:  # noqa: BLE001 - a broken style sheet must not stop a render
+            style = (None, None)
+        rep["mix"] = analysis.audio_report(mix, sr, *style)
         rep["warnings"] += rep["mix"].pop("warnings")
         if loop_pts:
             seam = analysis.loop_seam(mix[:, loop_pts[0]:], sr)
@@ -1204,6 +1433,29 @@ class Renderer:
                 rep["warnings"].append("loop: " + seam["warning"])
         self.final = mix
         return rep
+
+
+OVER_DBFS = 0.0  # where the console's clip lamp lights
+
+
+def over_warnings(p: Project, pre: dict[str, np.ndarray], post: dict[str, np.ndarray]) -> list[str]:
+    """Tracks and buses whose peak goes over 0 dBFS: out of their inserts (before the fader) or after the fader.
+    The offline mix is floating point, so this is rarely audible distortion here, but it is what lights the clip
+    lamp when the session plays live, and a plugin after a hot signal may distort it."""
+    out = []
+    for t in p.tracks:
+        def peak(sig):
+            return 20 * math.log10(max(float(np.abs(sig).max(initial=0)), 1e-10)) if sig is not None else -200.0
+        a, b = peak(pre.get(t.id)), peak(post.get(t.id))
+        what = "bus" if t.kind == "bus" else "track"
+        if a > OVER_DBFS and t.kind != "bus":
+            out.append(f"{what} '{t.name}' peaks at {a:+.1f} dBFS out of its instrument and inserts, before the "
+                       f"fader (the clip lamp lights): lower it there - an insert's output or makeup gain, or a "
+                       f"builtin:gain insert ahead of the plugin that clips - by about {a + 1:.0f} dB; the fader does not help a plugin that clips")
+        elif b > OVER_DBFS:
+            out.append(f"{what} '{t.name}' peaks at {b:+.1f} dBFS after its fader (the clip lamp lights): pull it "
+                       f"down by about {b + 1:.0f} dB" + (" or lower what feeds it" if t.kind == "bus" else ""))
+    return out
 
 
 def engine_threads(engines: int) -> int:
@@ -1247,8 +1499,13 @@ def sidechain_switch_warnings(p: Project) -> list[str]:
 
 def soloed_sources(p: Project) -> set[str]:
     """Ids of the source (non-bus) tracks that play given the solo buttons. Soloing a bus plays every track that
-    feeds it, directly or through other buses (via output or sends). No solo anywhere = every track."""
+    feeds it, directly or through other buses (via output or sends). A solo-safe track plays whatever is soloed.
+    No solo anywhere = every track."""
     sources = [t for t in p.tracks if t.kind != "bus"]
+    # an output track (one output of a split kit) is muted with its instrument's track, and soloed with it
+    by_id = {t.id: t for t in p.tracks}
+    feeder = {t.id: by_id.get((t.feed or {}).get("track")) for t in sources if t.kind == "output"}
+    sources = [t for t in sources if not (feeder.get(t.id) is not None and feeder[t.id].mute)]
     soloed = [t for t in p.tracks if t.solo]
     if not soloed:
         return {t.id for t in sources}
@@ -1256,7 +1513,7 @@ def soloed_sources(p: Project) -> set[str]:
     def targets(t: Track) -> set[str]:
         return {t.output} | {s.get("to") for s in t.sends if s.get("to")}
 
-    keep = {t.id for t in soloed if t.kind != "bus"}
+    keep = {t.id for t in soloed if t.kind != "bus"} | {t.id for t in sources if t.solo_safe}
     wanted = {t.id for t in soloed if t.kind == "bus"}
     if wanted:
         buses = {t.id: t for t in p.tracks if t.kind == "bus"}
@@ -1269,7 +1526,8 @@ def soloed_sources(p: Project) -> set[str]:
                     wanted.add(b.id)
                     grow = True
         keep |= {t.id for t in sources if targets(t) & wanted}
-    return keep
+    keep |= {t.id for t in sources if feeder.get(t.id) is not None and feeder[t.id].id in keep}
+    return keep & {t.id for t in sources}
 
 
 def _safe(name: str) -> str:
@@ -1289,7 +1547,7 @@ def export_midi(p: Project, path: Path) -> str:
     for t in p.tracks:
         if t.kind != "midi":
             continue
-        drums = (t.role or "").lower() in ("drums", "percussion") or (t.instrument and t.instrument.name == "drums")
+        drums = (t.role or "").lower() in ("drums", "percussion") or (t.instrument and t.instrument.is_drum_kit)
         ch = 9 if drums else next(channels, 0)
         events, _ = _track_events(p, t, tpb, ch)
         mf.tracks.append(_to_track(events, [mido.MetaMessage("track_name", name=t.name, time=0)]))

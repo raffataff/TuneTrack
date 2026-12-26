@@ -12,16 +12,23 @@ from dataclasses import dataclass, field
 FORM, BRIEF, NOTES, SOUND, MIX, MASTER, TRACKS = "form", "brief", "notes", "sound", "mix", "master", "tracks"
 
 # MCP tool groups (names as registered in mcp_server.py).
-READ = {"status", "project_info", "project_list", "notes_read", "score", "analyze", "theory", "knowledge", "plugins_list",
-        "patches_list", "synths_list", "sfz_list", "sfz_info", "plugin_params"}
+# project_list is left out: a seat works on its own project (unseated clients get every tool).
+READ = {"status", "project_info", "notes_read", "score", "analyze", "theory", "knowledge", "plugins_list",
+        "patches_list", "synths_list", "drum_kits", "sfz_list", "sfz_info", "plugin_params"}
 HEAR = {"render", "listen", "scope", "audition"}
+try:  # hear() only when a listening model is set up: a tool that always fails wastes every seat's calls
+    from .hear import ready as _ears_ready
+    if _ears_ready():
+        HEAR = HEAR | {"hear"}
+except Exception:  # noqa: BLE001 - a broken config must not stop the crew
+    pass
 WRITE = {"write", "add_notes", "chords", "pattern", "drums", "cc", "notes_edit", "clip_edit", "arrange", "midi_import"}
 SHAPE = {"project_set", "markers", "harmony"}
 # The picture: PICTURE reads it and decides (Spotting); LOOK is for a seat that only needs to see it.
 PICTURE = {"picture", "picture_frames", "hits", "tempo_fit"}
 LOOK = {"picture", "picture_frames"}
 TRACK = {"track_add", "track_update", "track_remove", "track_duplicate"}
-MIXING = {"track_update", "fx_add", "fx_update", "fx_remove", "automation"}
+MIXING = {"track_update", "fx_add", "fx_update", "fx_move", "fx_remove", "automation", "mix_scene", "balance"}
 AUDIO = {"audio_import"}
 LIBRARY = {"patch_import", "patch_import_folder", "patch_update", "plugins_scan"}
 HISTORY = {"undo", "redo"}
@@ -55,7 +62,8 @@ ROLES: dict[str, Role] = {r.id: r for r in [
     _role("producer", "Producer", "Control desk",
           "Turns the brief into a plan: form, tempo, key, who does what and in which order. Hands out tasks, "
           "listens to what comes back, accepts or returns takes, and decides when the cue is finished.",
-          {FORM, BRIEF, TRACKS}, HEAR | SHAPE | TRACK | LEAD | HISTORY | LOOK,
+          {FORM, BRIEF, TRACKS}, HEAR | SHAPE | TRACK | LEAD | HISTORY | LOOK
+          | {"cue_catalog", "phrasing_report", "reference"},
           tier="top", hands=("spotting", "composer", "rhythm", "sound", "mix", "review")),
     _role("spotting", "Spotting", "Screening room",
           "Reads the picture or the game: scenes, cuts, hit points, mood per section. Produces the cue sheet and "
@@ -63,12 +71,12 @@ ROLES: dict[str, Role] = {r.id: r for r in [
           {FORM, BRIEF}, SHAPE | PICTURE, optional=True, tier="high", hands=("producer", "composer")),
     _role("composer", "Composer", "Writing room",
           "Themes, harmony and structure: the melody people remember, the chord track, how sections contrast.",
-          {NOTES, FORM, TRACKS}, HEAR | WRITE | SHAPE | TRACK | HISTORY,
+          {NOTES, FORM, TRACKS}, HEAR | WRITE | SHAPE | TRACK | HISTORY | {"phrasing_report"},
           tier="top", hands=("arranger", "rhythm", "review")),
     _role("arranger", "Arranger", "Scoring stage",
           "Decides who plays what: doublings, voicings, registers, countermelodies, articulations and dynamics "
           "curves, so a sketch becomes an ensemble that sounds performed.",
-          {NOTES, TRACKS}, HEAR | WRITE | TRACK | HISTORY,
+          {NOTES, TRACKS}, HEAR | WRITE | TRACK | HISTORY | {"phrasing_report"},
           merges_into="composer", tier="high", hands=("sound", "mix", "review")),
     _role("rhythm", "Rhythm", "Drum booth",
           "Drums, percussion and bass: the groove, fills, how tight or loose it feels (swing, humanize, quantize) "
@@ -86,11 +94,11 @@ ROLES: dict[str, Role] = {r.id: r for r in [
           optional=True, tier="mid", hands=("mix",)),
     _role("mix", "Mix", "Mixing console",
           "Balance, panning, EQ, dynamics, space and automation, then the master chain and loudness target.",
-          {MIX, MASTER}, HEAR | MIXING | {"track_add", "project_set"} | HISTORY, tier="high", hands=("review",)),
+          {MIX, MASTER}, HEAR | MIXING | {"track_add", "project_set", "reference", "compare"} | HISTORY, tier="high", hands=("review",)),
     _role("review", "Review", "Listening room",
           "Independent ears. Listens to the render against the brief and any reference, checks the notes and the "
           "audio, and sends specific, located problems back to the seat that owns them. Changes nothing itself.",
-          set(), HEAR | {"task_add"}, tier="top", hands=("producer", "composer", "rhythm", "mix")),
+          set(), HEAR | {"task_add", "phrasing_report", "compare"}, tier="top", hands=("producer", "composer", "rhythm", "mix")),
 ]}
 
 ORDER = list(ROLES)

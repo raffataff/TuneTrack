@@ -1,6 +1,7 @@
 """A seat's bench: the read-only snapshot of the work in front of a seat."""
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -188,6 +189,33 @@ def test_render_reads_last_json_and_knows_when_it_is_stale(song):
     api.track_update("Piano", volume_db=-2, project=song)
     _bump(song, 20_000_000_000)
     assert seat_bench("mix")["render"]["stale"] is True
+
+
+def test_the_page_is_told_when_the_render_on_disk_is_stale(song):
+    from starlette.testclient import TestClient
+
+    from tunetrack import server
+    api.project_open(song)
+    c = TestClient(server.app, base_url=f"http://127.0.0.1:{server.PORT}")
+    st = c.get("/api/state").json()
+    assert st["last_render"] is None and st["last_render_stale"] is False
+    api.render(project=song)
+    st = c.get("/api/state").json()
+    assert st["last_render"]["mix"]["true_peak_dbtp"] <= st["doc"]["master"]["ceiling_db"] + 0.05
+    assert st["last_render_stale"] is False
+    api.track_update("Piano", volume_db=-2, project=song)
+    _bump(song)
+    assert c.get("/api/state").json()["last_render_stale"] is True
+
+
+def test_the_page_asks_for_its_files_by_edit_time():
+    from starlette.testclient import TestClient
+
+    from tunetrack import server
+    c = TestClient(server.app, base_url=f"http://127.0.0.1:{server.PORT}")
+    links = re.findall(r'"(/web/[^"]+\.(?:js|css)[^"]*)"', c.get("/").text)
+    assert links and all(re.search(r"\?v=\d+$", x) for x in links)
+    assert all(c.get(x).status_code == 200 for x in links)
 
 
 def test_max_notes_truncates_the_bench(song, monkeypatch):

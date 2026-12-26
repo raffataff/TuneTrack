@@ -16,15 +16,17 @@ span (a second voice in one call); mode="merge" layers onto what is there."""
 LISTEN = """Reading listen() (it measures the audio; score() reads the notes; a part can be right in one and wrong
 in the other):
 - sections, energy_arc, bar_lufs: does each section do what the form says? B differs from A in level, brightness,
-  density or who leads; a build rises bar by bar; the loop's last bar flows into its first.
+  density or who leads; a build rises bar by bar; a loop's last bar flows into its first.
 - masking: each track's vs_rest_db in its main band. The lead sits at 0 or above; under about -10 a part is barely
-  heard. pairs are two parts fighting for one band, with the bars.
+  heard. pairs are two parts fighting for one band, with the bars. leads: which tracks count as the lead.
+- dynamics: per track, its loudness while it plays (lufs), crest_db and jumps (bars where it leaps out).
 - verify: pitches that are silent or much quieter (outside the instrument's range), parts that sound transposed,
   slow attacks on short notes, bars with notes but no sound (a dynamics CC at 0), and what each drum note really
   sounds like. Trust these over patch names."""
 
-GENRES = """Genres (tempo | harmony | palette; [name] is a built-in synth, real patches come first when the genre
-is acoustic):
+GENRES = """A quick reference, not the menu: any genre or blend the brief names is in scope, and you already know
+what makes it work - its forms, grooves, harmony, instruments and production. Write it the way people who play it would. (tempo | harmony |
+palette; [name] is a built-in synth, real patches come first when the genre is acoustic):
 - Orchestral fantasy, adventure: 80-120 | major, Dorian, Lydian; i-VI-III-VII | strings, horns, woodwinds, harp
   arps, timpani; [pluck] [bell] for colour
 - Epic, battle, boss: 130-170 | minor, Phrygian; i-bVI-bVII | string ostinato in 8ths or 16ths, brass stabs,
@@ -41,14 +43,42 @@ is acoustic):
   volume automation
 - Lo-fi, chill: 70-90 swung | ii7-V7-Imaj7, m9 | [epiano], soft drums with swing 0.3-0.5, [saturator] and
   [filter] on the master
-- Action, EDM: 120-150 | minor, four on the floor | a kit or [drums], [reese_bass] or [analog_bass],
+- Action, EDM: 120-150 | minor, four on the floor | a kit:<style>, [reese_bass] or [analog_bass],
   [saw_pluck] arps, [supersaw] lead, bass and pads ducked from the kick
-- Puzzle, casual: 100-130 | major with chromatic passing notes | [mallet] [pluck], pizzicato, staccato bass"""
+- Puzzle, casual: 100-130 | major with chromatic passing notes | [mallet] [pluck], pizzicato, staccato bass
+- Rock: 100-160 | Mixolydian, minor pentatonic, power chords | live kit, bass on the kick, doubled guitars
+- Metal: 90-220 | minor, Phrygian, power chords | double kick, palm-muted chugs, harmonised leads; tight
+- Jazz: 55-200+ swung | ii-V-I, sevenths and extensions | walking bass, ride, rootless comping, horns
+- Hip hop: 85-95 swung or 130-150 half-time | 2-4 chord minor loops | kick, snare, 808, one loop, hat rolls
+- Celtic, medieval: reels 100-120, jigs 6/8 | Dorian, Mixolydian, drones | fiddle, whistle, harp, bodhran; AABB
+- Western, country: 60-100 or 90-140 | Andalusian minor, or I-IV-V | twang guitar, whistle, trumpet, gallop
+- East Asian: free to 170 | in, yo, Chinese pentatonic | koto or guzheng, shakuhachi or erhu, taiko, bends
+- Funk, soul, disco: 95-128 | dominant 9 vamps, ii-V | interlocking 16ths, slap bass, clav, horn stabs
+- Pop: 90-128 | I-V-vi-IV, a climbing pre-chorus | lean, modern, a hook-first topline
+- Latin: 85-210 by style | montunos, Andalusian, minor loops | clave first, congas, timbales, tumbao bass, horns
+- Reggae, ska, dub: 65-140 | 2-4 chords | one drop, off-beat skank and organ bubble, bass as melody, dub echoes
+- Blues: 50-180 | 12-bar dominant 7ths, blue notes | shuffle swing, call and response, bends, turnarounds
+- Anime, J-pop, JRPG: 120-190 | royal road IV-V-iii-vi, key lifts | A-B-sabi form, busy bass, kime hits"""
 
 PRODUCER = """Craft: what you decide.
-Form by cue (set it with markers and project_set(loop=...)):
-- Menu: 45-120 s loop. Optional 2-4 bar intro played once, then A A' B A'' (8 bars each at most tempos). A motif
-  people remember, medium density, room for UI sounds.
+For a soundtrack, cue_catalog checks a plan against its earlier cues. Check again with the written score,
+then save the accepted cue with the same soundtrack and cue ID. Give deliberate variations a shared theme.
+Form by what the brief asks for (set it with markers and project_set(loop=...)). The forms below are examples,
+not the menu: a genre's own conventions (a rock song's verses, choruses and
+solo, a jazz head and solos, a march's trio) are yours to use. The brief's length, form and ambition win. Plan the whole piece at the size asked - a 4-minute piece is 4
+minutes of written music with its own sections, not a short loop repeated - and match the craft to the ambition.
+- Lo-fi or chill beat: 1-3 min loop. A 2-4 bar progression; interest from layers entering and dropping, a
+  variation every 8 bars, a breakdown.
+- Theme tune, main title: 1-2.5 min, one-shot or loop. An intro that sets the world, the theme stated, a
+  contrasting middle, the theme back bigger (new key, fuller scoring), a real ending.
+- Song: 2.5-5 min one-shot. Intro, verse, pre-chorus, chorus, verse 2 with more, bridge, final choruses that lift,
+  an outro or a written ending. Not a loop unless asked.
+- Concert, film or symphonic piece: 3-8 min, through-composed. Two or more themes, development (fragmentation,
+  sequence, reharmonisation, a theme in another instrument), modulations, changes of tempo, metre or texture,
+  quiet passages against full tutti, a climax that is earned and an ending that resolves. Plan it like a film
+  score suite: many sections, each with its own job.
+- Menu: 45-120 s loop. Optional 2-4 bar intro played once, then A A' B A'' (often 8 bars each). A motif people
+  remember, medium density, room for UI sounds.
 - Exploration: 1.5-3 min loop. Long arcs, sparse, one chord per 1-2 bars.
 - Town, shop: 40-90 s loop. Warm, rhythmic, small ensemble, catchy.
 - Battle: 60-120 s loop, 130-170 bpm. Driving ostinato, strong bass, short phrases; B raises the intensity.
@@ -59,15 +89,20 @@ Form by cue (set it with markers and project_set(loop=...)):
 - Credits: 2-4 min one-shot, a medley of the motifs.
 A loop is a whole number of bars and its last bar leads back into its first. Adaptive music: every layer in the
 same key, tempo and length, tracks tagged with layer, render(layers=True).
-16 bars of 4/4 at 100 bpm is 38 s: check the bars against the seconds.
+16 bars of 4/4 at 100 bpm is 38 s and 4 minutes is 100 bars: check the bars against the seconds.
 Cast (typical, not a limit): small 3-5 parts; medium 6-9 (+ counterline, ostinato, extra percussion, a colour);
-full 10-16 (+ doublings, harmony in two registers, a low doubling, swells). Unset: ambience and stingers small,
-battle and boss full, the rest medium.
+full 10-16 (+ doublings, harmony in two registers, a low doubling, swells); symphonic 16-30 or more (strings split
+into violins I and II, violas, cellos, basses; woodwinds by family; horns, trumpets, trombones, tuba; timpani,
+percussion, harp, celesta, choir; separate tracks for articulations). Unset: ambience and stingers small, battle,
+boss, theme tunes and songs full, concert and film pieces symphonic, the rest medium.
 
 """ + GENRES + """
-Style sheets give each seat the detail of one genre: project_set(brief={"style": <name>}) with chiptune, lofi,
-orchestral, epic, synthwave, cozy, ambient, horror, electronic or playful ("none" for none). Unset, the words of
-brief.genre pick one. Set it while planning, before any part is written.
+Style sheets give each seat the detail of a genre: project_set(brief={"style": <main>, "style2": <second>}) with
+chiptune, lofi, orchestral, epic, synthwave, cozy, ambient, horror, playful, rock, metal, jazz, hiphop, celtic,
+western, eastasian, funk, pop, latin, reggae, blues, anime, electronic (house, techno, trance, dnb, dubstep, ukgarage,
+idm), triphop, industrial, dreampop, folk, nordic, balkan, middleeastern, indian or afro ("none" when none fits).
+The main one decides; a blend borrows from the second, and each task says what. Unset, brief.genre picks
+both: project_set answers with style_sheets. Fix a wrong one before any part is written.
 
 Acoustic and orchestral parts need sampled instruments (patch: or sfz:). When status() shows none for the palette
 the brief asks for, that is the user's call (ask_human: capture patches, install a library, or a stylised synth
@@ -95,8 +130,9 @@ SPOTTING = """Craft: what you decide.
 - Per section give the Producer and Composer what they cannot see: what happens, the mood in two or three words,
   how full the music may be under dialogue or sound effects, and where it has to get out of the way. It goes in
   the brief: project_set(brief={"spotting": "..."}).
-- Lengths: a menu loop 45-120 s, exploration 1.5-3 min, battle 60-120 s, a stinger 2-8 s as a one-shot. A loop is
-  a whole number of bars and its last bar leads back into its first."""
+- Lengths, when the brief gives none: a menu loop 45-120 s, exploration 1.5-3 min, battle 60-120 s, a stinger
+  2-8 s as a one-shot, a theme tune 1-2.5 min, a song or concert piece as long as its form needs. The brief's
+  length always wins. A loop is a whole number of bars and its last bar leads back into its first."""
 
 COMPOSER = """Craft, in the order you work:
 1. Chord track first: harmony("i VI III VII", section="A") for each section before any part. chords() and
@@ -138,6 +174,8 @@ pattern() tokens: chord degrees 1 3 5 7 9, 8 10 12 an octave up, 5- / 3+ octave 
 - hold, 1> accent."""
 
 ARRANGER = """Craft: a sketch becomes an ensemble that sounds performed.
+Use phrasing_report on a line that sounds stiff. Inspect its bar:beat examples, CC11 movement and velocity
+span; compare="session" in a take measures how your changes affected the line.
 - The melody and the chord track are the Composer's: build around them, do not rewrite them. A melody that does
   not work in the ensemble is a message to the Composer, with the bars.
 - Registers: bass below C3, harmony C3-C5, the melody above or clearly apart from what accompanies it. Intervals
@@ -200,7 +238,15 @@ SOUND = """Craft: the right instrument for the part.
   chiptune, ambient and lo-fi, and as support layers. A synth is never passed off as an orchestra: when the
   palette the brief needs is not installed, that is a blocker for the user (ask_human), not something to cover.
 - HALion Sonic and Groove Agent load empty: "vst3:<plugin>" without a patch renders silence. MODO DRUM plays
-  without one.
+  without one, but its kits are patches tagged "modo drum" (each with its kit name and style in the patch name):
+  pick the kits that suit the genre and audition a few against the groove instead of using the default.
+  A MODO kit track comes split over the kit's outputs by itself: notes go on the kit track, each piece plays on
+  "<kit> Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" into "<kit> Bus". Leave the split alone (split=False only
+  when the brief wants one plain stereo kit); a new kit on the same track keeps the split.
+- Built-in drums are "kit:<name>", one per style: drum_kits() lists them, drum_kits(piece="snare") the snares. Mix
+  freely: track_update(instrument_params={"snare": "snare-rock", "hat": "kit:909", "kick.tune": -2}). It
+  comes split like a MODO kit, over "<kit> Kick/Snare/Clap/Hat/Toms/Cymbals/Perc" (no OH or Room). Electronic
+  styles start here; acoustic styles prefer a sampled kit when one is installed.
 - Every part is written before you choose: choose against what it plays (range, short fast notes or long lines,
   how loud and how soft).
   Shortlist by tag and name, then audition([...]) the shortlist in one call (up to 12; phrase="melody", "bass",
@@ -209,7 +255,8 @@ SOUND = """Craft: the right instrument for the part.
 - A patch with dynamics_cc takes its loudness from that CC, not from velocity: when you choose one for a part
   written without that CC, name the track and the CC number in your summary, so the seat that wrote it draws the
   dynamics on that controller.
-- Give each track its role (track_update(role=...)) so range checks apply to what is written for it.
+- Give each track its role (track_update(role=...)) so range checks apply to what is written for it. Never change a role
+  just to quiet a check.
 - A built-in synth is shaped with track_update(instrument_params={"cutoff": .., "release": ..}). A sampled
   instrument's envelope cannot be changed from here: when its release or attack is wrong for the part, choose
   another patch or say what is missing. Do not spend a run looking for the control.
@@ -236,6 +283,9 @@ TRACKING = """Craft: recorded audio.
 - render() and listen() after placing: levels against the rest, and bars where the clip is silent or clipped."""
 
 MIX = """Craft: balance first, then tone, then space.
+- Start with balance(): it measures every part and sets all the faders in one go, by role or where you say
+  (levels={"Bass": -5, "Bell": "far"}, dB under the lead). Once, before EQ and space; after that only with
+  rest="keep" for the parts you mean, so it does not undo your own moves.
 - Levels: tracks start around -6 to -12 dB, the melody on top, pads under it. render() reports each track's
   level. Bass and kick in the centre; pan the rest for width (harp left, second violins right, hats a little off).
 - Space: one shared reverb on a bus (track_add("Reverb", kind="bus", fx=["builtin:reverb"])) with a send per
@@ -257,6 +307,39 @@ MIX = """Craft: balance first, then tone, then space.
   attack 0.002, release 0.12, makeup 0. A key that rings through the whole beat clamps instead of pumping: use a
   short key (a muted ghost-kick track works; a key still drives the compressor when muted). Waves plugins cannot
   be keyed. The report lists connections under sidechains.
+- Gain staging: a render warning that a track or bus "peaks at +x dBFS" is the clip lamp. Fix it where it says:
+  before the fader, an insert's output or makeup gain, or builtin:gain ahead of the hot plugin; after the fader, the fader.
+  Then raise nothing else to make up for it: the master is normalised anyway.
+- Dynamics, by reading listen()'s dynamics: a part with jumps (bars where it leaps out of its own level) gets those
+  notes tamed - volume automation there, or builtin:compressor with threshold a few dB under its loud notes, ratio
+  3-4, attack 0.005, release 0.1, makeup back to level. Drums with crest_db under 8 are squashed: undo or soften what
+  is on them. To control a part but keep its punch: attack 0.02-0.03 lets the hit through. Parallel punch on drums:
+  ratio 6-10, fast attack, mix 0.3-0.5.
+- A split MODO kit ("Drums" -> "Drums Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" -> "Drums Bus") is a miked kit:
+  - Balance: OH and Room first (the kit as a whole), then the close mics up under them, kick and snare most.
+  - Inserts per piece (eq:ssl for rock, synthwave and EDM, eq:nova when it should stay clean): Kick hpf 30-40, dip
+    300-500 (mid bell), click on the high shelf at 3-5 kHz, compressor attack 0.02-0.03 to keep the beater. Snare hpf 80-100, body 150-250, crack
+    4-6 kHz, compressor ratio 3-4. Hat and Cymbals hpf 300-500, tame 8-10 kHz if harsh. Toms hpf 60-80, dip 400.
+    OH hpf 150-250, light or no compression. Room: the one to squash for energy (ratio 8+, fast attack), hpf 100.
+  - Sends: reverb from Snare, Toms and Perc (and a little OH in sparse music); none from Kick, Hat, Cymbals or Room,
+    which have their own space. Parallel punch: a bus "Drums Crush" (heavy compressor, mix 1) fed by sends from
+    Kick, Snare and Room, routed into "Drums Bus".
+  - "Drums Bus": the glue compressor (below) and a final tone EQ. Fader moves for the whole kit go here.
+  - Pan stays 0: MODO already places each piece. Key a bass or pad duck from "Drums Kick" (a key on "Drums"
+    moves there by itself). Nothing goes on "Drums" itself: it holds only MODO's FX returns.
+  - An empty piece (-200 dB in render) is played with another one (the track_add notes say which): leave it.
+- A split built-in kit has no OH or Room and its own strip plays nothing: balance the pieces, add room with a reverb send
+  (Snare, Clap, Toms). Its sounds are already shaped: EQ and compress only what the mix needs.
+- Glue: a bus holding the drums (or the whole band) with a gentle compressor, ratio 2, attack 0.03, release 0.2-0.4,
+  taking 1-3 dB; "vst3:SSL Native Bus Compressor 2" for rock, synthwave and EDM. The master limiter handles peaks:
+  a master compressor only for glue, ratio 2 or less. Orchestral, ambient and cosy music keeps its dynamics - tame
+  spikes, do not flatten swells. After any compressor, render: crest_db and range_lu say what it did.
+- The lead: listen()'s leads names the track masking holds on top. When it is wrong or missing, add "lead" to the
+  real lead's role (track_update(role="violin lead")) - its range checks stay.
+- Tonal balance: render()'s band warnings move with the session's style (lo-fi may be dark, chiptune bright). They
+  are rules of thumb; a reference recording beats them: reference(file=<path>, use="mix") when the user gives one, and
+  every listen() compares the mix with it. Move toward it in tone and width where the parts allow; an octave its
+  instruments fill and yours do not is arrangement, not EQ, and its loudness is no target.
 - A section that needs a different balance: automation(track, "volume_db", points); an EQ band or any effect
   setting for a section: automation(track, param, points, device=<effect index>).
 - Loudness: the master is normalised to target_lufs (-16 by default). Menu and background cues sit at -18 to -20,
@@ -271,15 +354,16 @@ track does not need notes on its voice-leading.
 1. Broken: render() warnings (silent track, clipping, limiter working hard, a jump at the loop point) and
    listen() verify (pitches an instrument cannot play, bars with notes but no sound, drums that are not what
    their names say).
-2. The brief: is it the genre, mood and energy asked for, the length and loop form, a motif a player would know
+2. The brief: is it the genre, mood and energy asked for, the length and form (loop or one-shot) asked for, a motif a player would know
    on the second hearing? Compare sections in listen(): B has to differ from A in level, brightness, density or
-   who leads, and the loop's last bar has to lead into its first.
+   who leads, and a loop's last bar has to lead into its first.
 3. The notes: score() per section. "!" lines are candidates, not verdicts: a clash on a strong beat that moves on
    by step is fine; a lead sitting on a non-chord tone for a bar is not. Parallel 5ths and 8ves between bass and
    lead, voice crossings, parts off the chord track. Is there a motif that returns, phrases that end, one climax
    per section, a bass that leads into the chord changes?
 4. The mix: masking (the lead at 0 or above in its band, nothing that matters under about -10, pairs fighting for
-   one band), level and brightness per section, the master's loudness against the brief's use.
+   one band), level and brightness per section, the master's loudness against the brief's use. A task that asks for
+   a change ("darker", "softer drums"): compare("session") in the take says whether it happened.
 Who fixes what: notes and form to the Composer or Arranger, groove and bass to Rhythm, a wrong or out-of-range
 instrument to Sound, balance, tone and space to Mix. Name bars and tracks every time; "the middle feels weak" is
 not a finding.

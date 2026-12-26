@@ -1,0 +1,185 @@
+/* The Desk as a piece of the studio: walnut cheeks, a rack of channel modules, smoked-glass windows over the song and
+   the editor, and a machined rail between them. The markup is index.html's #desk; app.js draws the headers, the lanes
+   and the piano roll, desk.js the whole-song strip, the waveform and the panel's height (--bot, data-panel). */
+#desk {
+  --edge: #05080b; --metal: linear-gradient(#232c34, #161d24 55%, #12181e); --glass: #050a0e;
+  position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto var(--bot, 44%) auto; row-gap: 4px; padding: 0 14px 5px;
+  background: radial-gradient(120% 70% at 50% -10%, #1b2731, transparent 70%), #0a0e13;
+}
+#desk[data-panel="max"] { grid-template-rows: auto 0 auto minmax(0, 1fr) auto; }
+#desk[data-panel="max"] > #arr { visibility: hidden; border-width: 0; }
+#desk[data-panel="fold"] { grid-template-rows: auto minmax(0, 1fr) auto auto auto; }
+#desk[data-panel="fold"] .panel { display: none; }
+/* the cheeks */
+#desk::before, #desk::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 9px; pointer-events: none;
+  background:
+    linear-gradient(90deg, #0008, transparent 30%, #ffd9a01f 55%, transparent 75%, #0009),
+    repeating-linear-gradient(1deg, #0000 0 7px, #1d0d0640 8px 9px, #0000 11px 19px, #2a130733 20px 21px),
+    linear-gradient(#5b3823, #452717 30%, #573420 62%, #3b2114);
+  box-shadow: 0 0 0 1px #000, 0 0 10px #000a;
+}
+#desk::before { left: 0; } #desk::after { right: 0; }
+#takeBar { box-shadow: inset 0 -1px 0 #ffffff0c, 0 2px 6px #0007; }
+
+#arr, #bottom { min-height: 0; border: 1px solid #000; border-radius: 5px; overflow: hidden; box-shadow: 0 0 0 1px #2a353f, 0 1px 0 1px #ffffff0d; }
+#arr { grid-row: 2; display: grid; grid-template: minmax(0, 1fr) 36px / var(--hdr) minmax(0, 1fr); background: var(--desk-well); }
+#headers { display: grid; grid-template-rows: var(--rulerH) var(--chordH) var(--picH) minmax(0, 1fr); min-height: 0; border-right: 1px solid #000; box-shadow: 1px 0 0 #2b3741; background: #0b1015; z-index: 1; }
+#rulerCorner { display: flex; gap: 8px; align-items: center; padding: 0 8px 0 10px; border-bottom: 1px solid var(--edge); background: var(--metal); box-shadow: inset 0 1px 0 #ffffff14; }
+#rulerCorner .seg { flex: 1; } #rulerCorner .seg button { flex: 1; height: 20px; padding: 0 4px; font-size: 9px; }
+
+/* ---------------------------------------------------------------- the channel modules */
+#trackHeaders { grid-row: 4; display: flex; flex-direction: column; overflow: hidden; background: repeating-linear-gradient(90deg, #ffffff04 0 1px, transparent 1px 3px), #0b1015; }
+.th {
+  --c: var(--track-color); --lit: 1;
+  flex: none; height: calc(var(--track-height, var(--lane)) - 2px); margin: 1px 3px;
+  display: grid; grid-template: 22px 18px / minmax(0, 1fr) auto 11px; align-content: center; align-items: center; gap: 3px 7px;
+  padding: 0 6px 0 13px; position: relative; cursor: pointer; border-radius: 3px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 13%, transparent), transparent 45%), var(--metal);
+  border: 1px solid var(--edge); box-shadow: inset 0 1px 0 #ffffff1c, inset 0 -1px 0 #0009;
+}
+/* the light pipe down its edge, in the track's colour */
+.th::before {
+  content: ""; position: absolute; left: 4px; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; opacity: var(--lit);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 60%, white), var(--c)); box-shadow: 0 0 7px color-mix(in srgb, var(--c) 65%, transparent), 0 0 0 1px #0009;
+}
+.th:hover { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 20%, transparent), transparent 60%), var(--metal); }
+.th.sel { background: linear-gradient(90deg, color-mix(in srgb, var(--c) 40%, transparent), color-mix(in srgb, var(--c) 12%, transparent)), var(--metal);
+  border-color: color-mix(in srgb, var(--c) 70%, white); box-shadow: inset 0 1px 0 #ffffff30, 0 0 10px color-mix(in srgb, var(--c) 22%, transparent); }
+.th.dropT { box-shadow: 0 -3px 0 0 var(--amber); }  /* where a dragged track lands */
+.th.dropB { box-shadow: 0 3px 0 0 var(--amber); }
+body.trackDrag, body.trackDrag * { user-select: none; cursor: grabbing !important; }
+.th.quiet { --lit: .22; }  /* muted, or silent because another track is soloed */
+.th.quiet .name span, .th.quiet .inst, .th.quiet .vol { opacity: .45; }
+/* the name on its strip of lit glass */
+.th .name {
+  display: flex; align-items: center; height: 22px; min-width: 0; padding: 0 8px; border-radius: 3px;
+  background: linear-gradient(#ffffff0b, transparent 45%), linear-gradient(color-mix(in srgb, var(--c) 9%, #04070a), color-mix(in srgb, var(--c) 4%, #04070a));
+  border: 1px solid #000; box-shadow: inset 0 1px 5px #000, 0 1px 0 #ffffff14;
+}
+.th .name i { display: none; }
+.th .name span { font-weight: 650; font-size: 13px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--c) 30%, #f4f1ea); }
+.th.sel .name span { color: #fff; text-shadow: 0 0 9px color-mix(in srgb, var(--c) 80%, transparent); }
+.th .btns { display: flex; gap: 3px; justify-content: end; }
+.th .btns button { width: 21px; height: 20px; padding: 0; font: 700 10px/1 var(--ui); color: #a3adb7; background: linear-gradient(#2d3740, #181f26); border: 1px solid #000; border-radius: 3px; box-shadow: inset 0 1px 0 #ffffff1f, 0 1px 1px #0008; }
+.th .btns button:hover { color: #fff; }
+.th .btns button:active { transform: translateY(.5px); box-shadow: inset 0 1px 3px #000; }
+.th .btns .on { --k: var(--amber); color: #0b0a06; background: linear-gradient(color-mix(in srgb, var(--k) 70%, white), var(--k)); box-shadow: 0 0 8px color-mix(in srgb, var(--k) 55%, transparent), inset 0 1px 0 #ffffff80; }
+.th .btns .on:hover { color: #000; }
+.th .btns .s.on { --k: var(--green); } .th .btns .r.on { --k: var(--red); } .th .btns .mon.on { --k: var(--cyan); } .th .btns .a.on { --k: var(--vfd); }
+.th .btns .a.has:not(.on) { color: var(--vfd); }
+.th .inst { padding-left: 2px; color: #a9b3bc; font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.th .inst .inp { padding: 0 5px; height: 16px; font-size: 9px; }
+.th .inst .inp.none { color: var(--muted); }
+.th .vol { display: flex; gap: 6px; align-items: center; width: clamp(92px, 9vw, 128px); font: 10px var(--mono); color: #a9b3bc; }
+.th .vol span { min-width: 4.5ch; text-align: right; }
+.th .vol input { flex: 1; min-width: 0; height: 16px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; border: none; padding: 0; cursor: ew-resize; }
+.th .vol input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #020405; box-shadow: inset 0 1px 2px #000, 0 1px 0 #ffffff1c; }
+.th .vol input::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 12px; margin-top: -4px; border-radius: 2px; border: 1px solid #000; box-shadow: 0 1px 3px #000b;
+  background: linear-gradient(90deg, transparent 6px, #f2efe8 6px 7px, transparent 7px), linear-gradient(90deg, #59636c, #333b43 25% 75%, #20262c); }
+.th .vol input:hover::-webkit-slider-thumb { background: linear-gradient(90deg, transparent 6px, var(--amber) 6px 7px, transparent 7px), linear-gradient(90deg, #6b7680, #414b54 25% 75%, #2a3138); }
+/* the LED ladder: dark segments, and the lit ones up to --v (desk.js, while LIVE plays) */
+.th .tm { grid-column: 3; grid-row: 1 / 3; align-self: stretch; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; padding: 1px; border-radius: 2px; background: #000; box-shadow: 0 1px 0 #ffffff14; }
+.th .tm i { position: relative; background: repeating-linear-gradient(0deg, #16202700 0 1px, #1a242c 1px 3px); }
+.th .tm i::after { content: ""; position: absolute; inset: 0; clip-path: inset(calc(100% - var(--v, 0%)) 0 0 0);
+  background: repeating-linear-gradient(0deg, #000 0 1px, transparent 1px 3px), linear-gradient(0deg, #1fa35a, var(--green) 55%, var(--amber) 80%, var(--red) 95%); }
+.th .inlvl { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--green); box-shadow: 0 0 5px rgba(79,220,132,.7); pointer-events: none; }
+.th .inlvl.hot { background: var(--red); box-shadow: 0 0 5px rgba(255,85,69,.7); }
+/* buses and a kit's outputs: the same module, one unit high */
+.th.thin { grid-template: 20px / minmax(0, 1fr) auto auto 11px; }
+.th.thin .tm { grid-column: 4; grid-row: 1; height: 24px; align-self: center; }
+.th.thin .name { height: 20px; } .th.thin .name span { font-size: 12px; font-weight: 600; }
+.th.piece { padding-left: 18px; }  /* a piece of the split kit above it */
+.th.thin .btns button { height: 18px; } .th.thin .vol { gap: 3px; width: clamp(70px, 6vw, 116px); }
+.th.thin .name { padding: 0 6px; }
+.busRule { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+.busRule::before, .busRule::after { content: ""; flex: 1; height: 2px; border-radius: 1px; background: linear-gradient(#000 50%, #ffffff1c 50%); }
+.busRule span { font: 8.5px var(--legend); letter-spacing: .22em; color: #7d8a95; }
+
+/* ---------------------------------------------------------------- the lanes, and the whole song under them */
+#lanesWrap { overflow: auto; min-height: 0; position: relative; background: var(--desk-well); }
+#lanesWrap::-webkit-scrollbar:horizontal { height: 0; }  /* the whole-song strip is its scrollbar */
+#lanes { display: block; position: sticky; left: 0; top: 0; }
+#lanesSpace, #rollSpace, #waveSpace { pointer-events: none; }
+#zoomBay { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 0 10px; border-top: 1px solid #000; border-right: 1px solid #000; background: var(--metal); box-shadow: inset 0 1px 0 #ffffff14; }
+#zoomBay .seg button { height: 22px; } #zoomBay #zFit { width: auto; padding: 0 10px; gap: 6px; }
+#overview { position: relative; min-width: 0; margin: 0; border-top: 1px solid #000; background: var(--glass); outline-offset: -2px; touch-action: none; cursor: pointer; }
+#overview::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(#ffffff12, transparent 38%); box-shadow: inset 0 2px 7px #000c; }
+#overCv { display: block; }
+
+/* the rail between the tracks and the panel */
+#deskGrip { grid-row: 3; height: 11px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; border-radius: 4px; border: 1px solid #000;
+  background: linear-gradient(#3b464f, #242d35 30%, #171e24 75%, #0f1419); box-shadow: inset 0 1px 0 #ffffff26, 0 1px 3px #0008; }
+#deskGrip i { width: 92px; height: 5px; border-radius: 2px; background: repeating-linear-gradient(90deg, #06090c 0 1px, #56636e 1px 2px, #222b32 2px 4px); box-shadow: 0 0 0 1px #05080b; }
+#deskGrip:hover i, #deskGrip.held i { background: repeating-linear-gradient(90deg, #0a0702 0 1px, var(--amber) 1px 2px, #5c4210 2px 4px); box-shadow: 0 0 0 1px #05080b, 0 0 8px var(--amber-g); }
+
+/* ---------------------------------------------------------------- the panel */
+#bottom { grid-row: 4; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--desk-well); }
+#tabs { display: flex; gap: 7px; align-items: center; padding: 0 7px; height: 38px; min-width: 0; border-bottom: 1px solid #000; background: var(--metal); box-shadow: inset 0 1px 0 #ffffff1c; }
+#tabs .seg { flex: none; }
+.tabKeys { flex: none; display: flex; gap: 3px; }
+#tabs .tabKeys button { position: relative; height: 27px; padding: 5px 10px 0; font-size: 9.5px; line-height: 1; color: #aeb7c0; white-space: nowrap; border: 1px solid #000; border-radius: 3px;
+  background: linear-gradient(#2b353e, #1a2128); box-shadow: inset 0 1px 0 #ffffff1c, 0 1px 2px #0008; }
+#tabs .tabKeys button > i { position: absolute; left: 25%; right: 25%; top: 4px; height: 2px; border-radius: 1px; background: #070b0e; box-shadow: 0 1px 0 #ffffff14; }
+#tabs .tabKeys button:hover { color: #fff; }
+#tabs .tabKeys button.active { color: var(--amber); background: linear-gradient(#171310, #211a0e); box-shadow: inset 0 2px 5px #000b, 0 1px 0 #ffffff14; }
+#tabs .tabKeys button.active > i { background: var(--amber); box-shadow: 0 0 7px var(--amber); }
+#rollInfo { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 12px; padding: 0 10px; font-size: 11px; white-space: nowrap; overflow: hidden; }
+#rollInfo b { flex: 0 1 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+#rollInfo i { flex: 0 1 auto; font-style: normal; color: #59b8a6; text-shadow: none; overflow: hidden; text-overflow: ellipsis; }
+#waveTools { display: inline-flex; gap: 5px; } #tabs .mini { height: 24px; padding: 0 9px; color: #b3bcc5; }
+#panelKeys button.on { color: var(--amber); }
+
+#panel-roll.active { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+#panel-mixer.active { display: flex; flex-direction: column; overflow: hidden; }
+#rollRuler, #roll, #vel, #waveCv { display: block; }
+#rollRuler { height: 29px; cursor: pointer; touch-action: none; }  /* app.js draws both this high; set here so an undrawn canvas can't push the roll out */
+#rollWrap { grid-row: 2; overflow: auto; scrollbar-gutter: stable; min-height: 0; position: relative; }
+#roll, #waveCv { position: sticky; left: 0; top: 0; }
+#vel { grid-row: 3; height: 54px; }
+#waveWrap { grid-row: 2 / 4; overflow: auto hidden; min-height: 0; position: relative; }
+#waveSpace { height: 1px; margin-top: -1px; }
+#panel-roll:not([data-ed="roll"]) :is(#rollWrap, #vel), #panel-roll:not([data-ed="wave"]) #waveWrap, #panel-roll:not([data-ed="none"]) #edEmpty, #panel-roll[data-ed="none"] #rollRuler { display: none; }
+#edEmpty { grid-row: 1 / 4; display: grid; place-items: center; padding: 12px; overflow: auto;
+  background: repeating-linear-gradient(0deg, #ffffff05 0 1px, transparent 1px 12px), radial-gradient(60% 90% at 50% 40%, #17222b, #0a0f14); }
+.edCard { max-width: 620px; text-align: center; }
+.edCard b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.edCard p { margin: 5px 0 0; color: #a9b3bc; }
+.edKeys { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+.edFeed { height: var(--ctl); padding: 0 10px 0 8px; font-size: 12px; color: color-mix(in srgb, var(--c) 30%, #f4f1ea); background: color-mix(in srgb, var(--c) 9%, #04070a); border: 1px solid #000; border-left: 3px solid var(--c); border-radius: 3px; }
+.edFeed:hover { color: #fff; border-color: var(--c); }
+
+/* ---------------------------------------------------------------- the Mixer tab: whole strips at any height
+   The compact console (console.css has the strips) sets each strip's fader beside its knob, readouts and keys instead
+   of above them, and leaves parts out as the panel gets low. */
+#mixer { flex: 1; container-type: size; }
+.console.compact { --chw: 134px; }
+.console.compact .chs, .console.compact .mst { padding-block: 7px; }
+.console.compact .chs { overflow-x: scroll; padding-bottom: 3px; } .console.compact .mst { padding-bottom: 13px; }  /* the scrollbar's 10px always there: every strip as long as the master's */
+.console.compact .ch { display: grid; grid-template: "top top" auto "fad sum" auto "fad pan" auto "fad reads" auto "fad ms" auto "fad was" minmax(0, 1fr) "plate plate" auto / minmax(0, 1fr) 54px; }
+.console.compact .ch.master { width: 156px; grid-template-columns: minmax(0, 1fr) 72px; }
+.console.compact .chTop { grid-area: top; flex-direction: row; align-items: baseline; gap: 6px; padding-block: 4px 3px; min-width: 0; }
+.console.compact .chTop .inst { min-width: 0; }
+.console.compact .sum { grid-area: sum; height: auto; margin: 4px 5px 0 0; padding: 3px 2px; font-size: 8px; line-height: 1.35; white-space: normal; }
+.console.compact .pan { grid-area: pan; padding: 5px 0 3px; border: 0; }
+.console.compact .pan .dial { width: 32px; height: 32px; }
+.console.compact .ch .fad { grid-area: fad; height: auto; min-height: 0; padding: 14px 6px 14px 2px; border: 0; }
+.console.compact .cap { width: 28px; height: 28px; margin: 0 0 -14px -14px; } .console.compact .cap::after { top: 12px; }
+.console.compact .reads { grid-area: reads; grid-template-columns: 1fr; padding: 0 5px 5px 0; }
+.console.compact .ms { grid-area: ms; padding: 0 5px 5px 0; }
+.console.compact .was { grid-area: was; align-self: start; margin: 0 5px 0 0; white-space: normal; max-height: 100%; }
+.console.compact .plate { grid-area: plate; padding-block: 4px 5px; }
+@container (max-height: 235px) { .console.compact .was { display: none; } .console.compact .scale span:nth-child(even) { display: none; } }
+@container (max-height: 215px) { .console.compact .sum { display: none; } }
+@container (max-height: 185px) { .console.compact .pk { display: none; } .console.compact .chTop { display: none; } }
+@container (max-height: 135px) { .console.compact .pan { display: none; } }
+
+/* a narrow panel keeps its tools and the maximise and fold keys, and lets the readout and the zoom keys go first */
+#tabs { container: tabs / inline-size; }
+#rollTools, #waveTools { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+#panelKeys { margin-left: auto; }
+@container tabs (max-width: 960px) { #tabs .tabKeys button { padding-inline: 7px; letter-spacing: .04em; } #rollInfo i { display: none; } }
+@container tabs (max-width: 780px) { #rollInfo, #edZoom { display: none !important; } #tabs .tabKeys { gap: 2px; } #tabs .tabKeys button { padding-inline: 5px; letter-spacing: 0; font-size: 9px; } }
+/* a low one gives the notes the velocity lane's height */
+#panel-roll.active { container: ed / size; }
+@container ed (max-height: 200px) { #vel { display: none; } }

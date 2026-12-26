@@ -21,6 +21,10 @@ public:
     // setting. Returns the labels this device has no control for.
     juce::StringArray automate (const std::map<juce::String, AutoPts>& lanes, int latency);
 
+    // The compressor, the gate and the limiter: the most dB they took off since the last look (0 = none).
+    bool reduces = false;
+    std::atomic<float> reduction { 0.0f };
+
 protected:
     // Automated controls move on a grid of 32 samples of song time, so a render does not depend on the block size.
     static constexpr int autoGrid = 32;

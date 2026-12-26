@@ -1,11 +1,37 @@
 #include "Session.h"
 
+#include "Foreground.h"
 #include "Params.h"
 
 namespace tt
 {
+// Counts the changes a plugin makes to its own settings (a knob turned in its window). The host setting a value
+// (the spec, automation) does not come through here. Called on any thread.
+struct ParamWatch : juce::AudioProcessorListener
+{
+    std::atomic<int> gen { 0 };
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++gen; }
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override
+    {
+        if (d.parameterInfoChanged || d.programChanged || d.nonParameterStateChanged)
+            ++gen;
+    }
+};
+
 namespace
 {
+// What makes a hosted plugin the same device from one spec to the next: the plugin and the state it was given.
+// Its settings are not part of it: they are set on the instance as they change.
+juce::String vst3Identity (const juce::String& path, const juce::String& shell, const juce::String& state, bool instrument, bool keyed,
+                           bool outs)
+{
+    juce::String id = "vst3|" + path + "|" + shell + "|" + state + "|";
+    if (state.isNotEmpty())
+        id << juce::File (state).getLastModificationTime().toMilliseconds();
+    id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "") << (outs ? "m" : "");
+    return id;
+}
+
 // How long a plugin gets to finish loading after it was handed a saved state (HALion loads its samples from
 // message-thread callbacks). The offline worker waits 2 s for its one plugin; here every plugin of the session
 // loads at once, so each new one adds to the wait. TT_SETTLE_MS / TT_SETTLE_EACH_MS override.
@@ -79,21 +105,12 @@ private:
     std::map<juce::uint32, int> memo;
 };
 
-juce::String paramKeys (const juce::var& params)
-{
-    juce::StringArray keys;
-    if (auto* o = params.getDynamicObject())
-        for (auto& kv : o->getProperties())
-            keys.add (kv.name.toString());
-    keys.sort (false);
-    return keys.joinIntoString (",");
-}
 }  // namespace
 
 class Session::EditorWindow : public juce::DocumentWindow
 {
 public:
-    EditorWindow (const juce::String& title, juce::AudioProcessorEditor* editor, std::function<void()> closed)
+    EditorWindow (const juce::String& title, juce::AudioProcessorEditor* editor, std::function<void (EditorWindow*)> closed)
         : juce::DocumentWindow (title, juce::Colours::black, juce::DocumentWindow::closeButton), onClose (std::move (closed))
     {
         setUsingNativeTitleBar (true);
@@ -101,13 +118,20 @@ public:
         setResizable (editor->isResizable(), false);
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
-        toFront (true);
+        raise();
     }
 
-    void closeButtonPressed() override { onClose(); }
+    // in front of the page that asked for it, which Windows would otherwise keep in front
+    void raise()
+    {
+        toFront (true);
+        bringToFront (getWindowHandle());
+    }
+
+    void closeButtonPressed() override { onClose (this); }
 
 private:
-    std::function<void()> onClose;
+    std::function<void (EditorWindow*)> onClose;
 };
 
 Session::Session (Transport& t) : transport (t)
@@ -144,6 +168,8 @@ bool Session::describe (const juce::String& path, const juce::File& out)
 Session::~Session()
 {
     editors.clear();
+    for (auto& [key, s] : slots)
+        dropWatch (s);
     schedule.set (nullptr);
     autos.set (nullptr);
     graph.clear();
@@ -270,6 +296,22 @@ std::unique_ptr<juce::AudioPluginInstance> Session::loadPlugin (const juce::var&
         }
         trace ("buses: ins " + juce::String (inst->getTotalNumInputChannels()) + " outs " + juce::String (inst->getTotalNumOutputChannels()));
     }
+    if (instrument && flag (dev, "outs", false))
+    {
+        // "outs": the instrument's extra outputs (a drum kit's Out 3-4, 5-6 ...) feed strips of their own. Only asked
+        // for an instrument known to take it (MODO DRUM): touching an instrument's buses crashes HALion Sonic.
+        auto layout = inst->getBusesLayout();
+        for (int i = 1; i < layout.outputBuses.size(); ++i)
+            if (layout.outputBuses.getReference (i).isDisabled())
+            {
+                auto set = inst->getBus (false, i)->getDefaultLayout();
+                layout.outputBuses.getReference (i) = set.isDisabled() ? juce::AudioChannelSet::stereo() : set;
+            }
+        if (! inst->setBusesLayout (layout))
+            for (int i = 1; i < inst->getBusCount (false); ++i)
+                if (auto* bus = inst->getBus (false, i)) bus->enable (true);
+        trace ("outs: " + juce::String (inst->getBusCount (false)) + " buses, " + juce::String (inst->getTotalNumOutputChannels()) + " channels");
+    }
     if (! instrument)  // never touch an instrument's buses: it crashes HALion Sonic
     {
         if (! keyed && inst->getTotalNumInputChannels() > 2)
@@ -307,6 +349,7 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
 {
     auto* proc = s.node->getProcessor();
     s.staticValues.clear();
+    std::set<int> now;
     if (auto* o = params.getDynamicObject())
         for (auto& kv : o->getProperties())
         {
@@ -318,6 +361,9 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
                 continue;
             }
             auto* p = proc->getParameters()[idx];
+            now.insert (idx);
+            if (s.preParams.count (idx) == 0)
+                s.preParams[idx] = p->getValue();
             if (kv.value.isString())
             {
                 const float v = valueForText (*p, kv.value.toString(), note, error);
@@ -337,6 +383,16 @@ void Session::applyPluginParams (Slot& s, const juce::var& params)
                 s.staticValues[idx] = p->getValue();
             }
         }
+    // a setting the spec no longer gives goes back to what it was before the spec set it
+    for (auto it = s.preParams.begin(); it != s.preParams.end();)
+        if (now.count (it->first) == 0)
+        {
+            if (auto* p = proc->getParameters()[it->first])
+                p->setValue (it->second);
+            it = s.preParams.erase (it);
+        }
+        else
+            ++it;
     s.applied = juce::JSON::toString (params, true);
 }
 
@@ -488,14 +544,23 @@ Session::Slot* Session::device (const juce::String& owner, const juce::String& r
     if (type == "vst3")
     {
         const auto state = str (dev, "state");
-        juce::String id = "vst3|" + str (dev, "path") + "|" + str (dev, "shell") + "|" + state + "|";
-        if (state.isNotEmpty())
-            id << juce::File (state).getLastModificationTime().toMilliseconds();
-        id << "|" << (instrument ? "i" : "f") << (keyed ? "k" : "") << "|" << paramKeys (params);
-        auto* s = take (owner, id, ref, [&] (juce::String& e) { return loadPlugin (dev, instrument, keyed, e); });
+        const auto keyHead = owner + "|" + (building != &graph ? "lane|" : "");
+        auto* s = take (owner, vst3Identity (str (dev, "path"), str (dev, "shell"), state, instrument, keyed, flag (dev, "outs", false)), ref,
+                        [&] (juce::String& e) { return loadPlugin (dev, instrument, keyed, e); });
         if (s == nullptr)
             return nullptr;
         s->plugin = true;
+        s->keyHead = keyHead;
+        s->path = str (dev, "path");
+        s->shell = str (dev, "shell");
+        s->instrument = instrument;
+        s->keyed = keyed;
+        s->outs = flag (dev, "outs", false);
+        if (s->watch == nullptr)
+        {
+            s->watch = std::make_shared<ParamWatch>();
+            s->node->getProcessor()->addListener (s->watch.get());
+        }
         s->autoSpec = dev["auto"];
         if (s->fresh && state.isNotEmpty())
         {
@@ -666,12 +731,37 @@ juce::var Session::apply (const juce::var& spec)
 
     struct KeyWant { juce::String track; Graph::Node::Ptr fx; juce::String ref, owner; };
     std::vector<KeyWant> keys;
-    struct Route { juce::String from, to; float db; bool send; int n; };
+    struct Route { juce::String from, to; float db; bool send; int n; bool pre = false, on = true; };
     std::vector<Route> routes;
 
     auto gainNode = [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<GainNode>(); };
     auto meterNode = [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<MeterNode>(); };
     auto faderNode = [this] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<FaderNode> (transport); };
+    // the fader, the route and the sends of a strip whose head and tap are built
+    auto finishStrip = [&] (const juce::String& id, const juce::var& t, Strip& strip)
+    {
+        building = &graph;
+        wiring = &wires;
+        if (auto* f = take (id, "fader", id + "/fader", faderNode))
+        {
+            auto p = std::make_shared<FaderParams>();
+            p->db = (float) num (t, "db", 0.0);
+            p->pan = (float) num (t, "pan", 0.0);
+            p->on = flag (t, "on", true);
+            p->volAuto = points (t["vol_auto"]);
+            p->panAuto = points (t["pan_auto"]);
+            static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
+            strip.fader = f->node;
+            link (strip.tap.get(), f->node.get());
+        }
+        strips[id] = strip;
+        routes.push_back ({ id, str (t, "out", "master"), 0.0f, false, 0 });
+        if (auto* sends = t["sends"].getArray())
+            for (int i = 0; i < sends->size(); ++i)
+                if (auto* s = (*sends)[i].getArray(); s != nullptr && s->size() >= 2)
+                    routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i,
+                                        s->size() > 2 && (bool) (*s)[2], flag (t, "on", true) });
+    };
 
     auto buildChain = [&] (const juce::String& id, const juce::var& fxList, Graph::Node::Ptr prev) -> Graph::Node::Ptr
     {
@@ -703,10 +793,16 @@ juce::var Session::apply (const juce::var& spec)
     };
 
     // ---- strips ----
+    std::vector<juce::var> outputs;  // strips fed by another strip's instrument: built once their instrument is
     if (auto* tracks = spec["tracks"].getArray())
         for (auto& t : *tracks)
         {
             const auto id = str (t, "id");
+            if (str (t, "kind") == "output")
+            {
+                outputs.push_back (t);
+                continue;
+            }
             Strip strip;
             Graph::Node::Ptr prev;
             building = &graph;
@@ -722,8 +818,10 @@ juce::var Session::apply (const juce::var& spec)
                 // "input": {"ch": [left, right?], "monitor": bool}: the interface's input joins the strip before
                 // its inserts (heard while monitoring). A strip may have an input and nothing recorded yet.
                 const auto type = str (src, "type");
+                // an instrument with outputs of its own stays in the session's graph, where their strips can reach it
+                const bool outs = type == "vst3" && flag (src, "outs", false);
                 std::shared_ptr<Lane> lane;
-                if (! listens (t["fx"]))
+                if (! listens (t["fx"]) && ! outs)
                 {
                     // computed in a lane of its own, side by side with the others (Lanes.h)
                     if (auto it = lanes.find (id); it != lanes.end())
@@ -750,7 +848,22 @@ juce::var Session::apply (const juce::var& spec)
                         stem->duck = flag (src, "duck", false);
                     const auto instKey = s->key;
                     Graph::Node::Ptr meter;
-                    if (type == "vst3")
+                    const int allOuts = s->node->getProcessor()->getTotalNumOutputChannels();
+                    if (outs)
+                        strip.inst = s->node;
+                    if (type == "vst3" && outs && allOuts > 2)
+                    {
+                        // the ready probe hears every output: a kit routed to its outputs is silent on the main pair
+                        if (auto* mt = take (id, "meter|" + juce::String (allOuts), id + "/meter",
+                                             [allOuts] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+                                             { return std::make_unique<MeterNode> (allOuts); }))
+                        {
+                            for (int c = 0; c < allOuts; ++c)
+                                wiring->push_back ({ { prev->nodeID, c }, { mt->node->nodeID, c } });
+                            prev = meter = mt->node;
+                        }
+                    }
+                    else if (type == "vst3")
                         if (auto* mt = take (id, "meter", id + "/meter", meterNode))
                         {
                             link (prev.get(), mt->node.get());
@@ -829,27 +942,38 @@ juce::var Session::apply (const juce::var& spec)
                 }
                 strip.tap = prev;
             }
-            building = &graph;
-            wiring = &wires;
-            if (auto* f = take (id, "fader", id + "/fader", faderNode))
-            {
-                auto p = std::make_shared<FaderParams>();
-                p->db = (float) num (t, "db", 0.0);
-                p->pan = (float) num (t, "pan", 0.0);
-                p->on = flag (t, "on", true);
-                p->volAuto = points (t["vol_auto"]);
-                p->panAuto = points (t["pan_auto"]);
-                static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
-                strip.fader = f->node;
-                link (strip.tap.get(), f->node.get());
-            }
-            strips[id] = strip;
-            routes.push_back ({ id, str (t, "out", "master"), 0.0f, false, 0 });
-            if (auto* sends = t["sends"].getArray())
-                for (int i = 0; i < sends->size(); ++i)
-                    if (auto* s = (*sends)[i].getArray(); s != nullptr && s->size() >= 2)
-                        routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i });
+            finishStrip (id, t, strip);
         }
+
+    // ---- output strips: {"kind": "output", "of": strip id, "bus": output bus of its instrument (1 = Out 3-4)} ----
+    for (auto& t : outputs)
+    {
+        const auto id = str (t, "id");
+        const auto of = str (t, "of");
+        const int busIndex = (int) num (t, "bus", 1);
+        Strip strip;
+        building = &graph;
+        wiring = &wires;
+        auto it = strips.find (of);
+        auto* inst = it != strips.end() && it->second.inst != nullptr ? it->second.inst->getProcessor() : nullptr;
+        auto* bus = inst != nullptr ? inst->getBus (false, busIndex) : nullptr;
+        if (inst == nullptr && of.isNotEmpty())
+            warnings.add (id + ": no instrument with outputs on strip '" + of + "'; the strip is silent");
+        else if (inst == nullptr)
+            ;  // its instrument's track has nothing to play
+        else if (bus == nullptr || ! bus->isEnabled() || bus->getNumberOfChannels() == 0)
+            warnings.add (id + ": the instrument has no output " + juce::String (busIndex + 1) + "; the strip is silent");
+        else if (auto* h = take (id, "head|" + of + "|" + juce::String (busIndex), id + "/in", gainNode))
+        {
+            const int base = inst->getChannelIndexInProcessBlockBuffer (false, busIndex, 0);
+            const int n = bus->getNumberOfChannels();
+            for (int c = 0; c < 2; ++c)  // a mono output feeds both sides
+                wiring->push_back ({ { it->second.inst->nodeID, base + juce::jmin (c, n - 1) }, { h->node->nodeID, c } });
+            strip.head = h->node;
+            strip.tap = buildChain (id, t["fx"], h->node);
+        }
+        finishStrip (id, t, strip);
+    }
 
     // ---- master ----
     Strip master;
@@ -862,14 +986,23 @@ juce::var Session::apply (const juce::var& spec)
         auto p = std::make_shared<FaderParams>();
         p->db = (float) num (m, "db", 0.0);
         static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
+        static_cast<FaderNode*> (f->node->getProcessor())->measure = true;
         master.fader = f->node;
         link (master.tap.get(), f->node.get());
-        link (f->node.get(), outNode.get());
     }
+    // the control room (dim, mono): everything on its way to the speakers passes it
+    auto speakers = outNode;
+    if (auto* mon = take ("master", "monitor", "master/monitor", [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+                          { return std::make_unique<MonitorNode>(); }))
+    {
+        monitor = speakers = mon->node;
+        link (mon->node.get(), outNode.get());
+    }
+    link (master.fader.get(), speakers.get());
     // the metronome: after the master, never in a file (Transport::click is off outside live playback)
     if (auto* c = take ("master", "click", "master/click", [this] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
                         { return std::make_unique<ClickNode> (transport); }))
-        link (c->node.get(), outNode.get());
+        link (c->node.get(), speakers.get());
 
     // ---- routing, sends, sidechain keys ----
     for (auto& r : routes)
@@ -883,8 +1016,8 @@ juce::var Session::apply (const juce::var& spec)
         {
             // past the master, straight to the output (the picture's own sound as a guide: never in a file, and the
             // master's inserts and fader leave it alone). The graph delays it to line up with the master's latency.
-            if (! r.send && outNode != nullptr)
-                link (from.fader.get(), outNode.get());
+            if (! r.send)
+                link (from.fader.get(), speakers.get());
             continue;
         }
         auto target = master.head;
@@ -896,8 +1029,11 @@ juce::var Session::apply (const juce::var& spec)
             link (from.fader.get(), target.get());
         else if (auto* s = take (r.from, "send|" + r.to, r.from + "/send/" + juce::String (r.n), gainNode))
         {
-            static_cast<GainNode*> (s->node->getProcessor())->gain = std::pow (10.0f, r.db / 20.0f);
-            link (from.fader.get(), s->node.get());
+            auto* g = static_cast<GainNode*> (s->node->getProcessor());
+            g->gain = std::pow (10.0f, r.db / 20.0f);
+            g->pre = r.pre;
+            g->open = r.on;
+            link (r.pre ? from.tap.get() : from.fader.get(), s->node.get());
             link (s->node.get(), target.get());
         }
     }
@@ -915,6 +1051,7 @@ juce::var Session::apply (const juce::var& spec)
     for (auto& [key, s] : slots)
     {
         editors.erase (key);
+        dropWatch (s);
         s.in->removeNode (s.node.get(), Graph::UpdateKind::none);
         changed.insert (s.in);
     }
@@ -1094,6 +1231,28 @@ juce::String Session::mix (const juce::var& changes)
         for (auto& c : *a)
         {
             const auto id = c["id"].toString();
+            if (id == "monitor")
+            {
+                if (monitor == nullptr)
+                    continue;  // nothing loaded yet
+                auto* m = static_cast<MonitorNode*> (monitor->getProcessor());
+                if (c.hasProperty ("db"))   m->gain = std::pow (10.0f, (float) (double) c["db"] / 20.0f);
+                if (c.hasProperty ("mono")) m->mono = (bool) c["mono"];
+                continue;
+            }
+            if (c.hasProperty ("ref"))
+            {
+                // a built-in effect's settings while a knob is dragged ("<owner>/fx/<n>"); the saved edit follows
+                auto* s = findRef (c["ref"].toString());
+                auto* f = s != nullptr && s->node != nullptr ? dynamic_cast<FaustNode*> (s->node->getProcessor()) : nullptr;
+                auto* o = c["params"].getDynamicObject();
+                if (f == nullptr || o == nullptr)
+                    problems << c["ref"].toString() << ": no such built-in effect; ";
+                else
+                    for (auto& kv : o->getProperties())
+                        f->setParam (kv.name.toString(), (float) (double) kv.value);
+                continue;
+            }
             if (c.hasProperty ("to"))
             {
                 // a send's gain node (the routing pass: take (from, "send|" + to) in the session's graph)
@@ -1125,6 +1284,13 @@ juce::String Session::mix (const juce::var& changes)
                 const float pan = juce::jlimit (-1.0f, 1.0f, (float) (double) c["pan"]);
                 if (p->panAuto.empty()) p->pan = pan;
                 else p->panTrim = pan - p->pan;
+            }
+            if (c.hasProperty ("on"))
+            {
+                p->on = (bool) c["on"];  // mute / solo: the fader ramps it in or out over one block
+                const auto sends = id + "|send|";
+                for (auto s = slots.lower_bound (sends); s != slots.end() && s->first.startsWith (sends); ++s)
+                    static_cast<GainNode*> (s->second.node->getProcessor())->open = p->on;
             }
             f->publish (p);
         }
@@ -1204,6 +1370,30 @@ juce::var Session::peaks()
     return juce::var (o);
 }
 
+juce::var Session::reductions()
+{
+    auto* o = new juce::DynamicObject();
+    for (auto& [key, s] : slots)
+        if (auto* f = s.node != nullptr ? dynamic_cast<FaustNode*> (s.node->getProcessor()) : nullptr; f != nullptr && f->reduces)
+            o->setProperty (juce::Identifier (s.ref), std::round (f->reduction.exchange (0.0f) * 10.0f) / 10.0f);
+    return juce::var (o);
+}
+
+juce::var Session::stereo()
+{
+    juce::Array<juce::var> out;
+    auto it = strips.find ("master");
+    if (it == strips.end() || it->second.fader == nullptr)
+        return juce::var (out);
+    auto* f = static_cast<FaderNode*> (it->second.fader->getProcessor());
+    const float ll = f->sumL.exchange (0.0f), rr = f->sumR.exchange (0.0f), lr = f->sumLR.exchange (0.0f);
+    const float n = (float) juce::jmax (1, f->sumN.exchange (0));
+    out.add (std::sqrt (ll / n));
+    out.add (std::sqrt (rr / n));
+    out.add (ll * rr > 1.0e-12f ? juce::jlimit (-1.0f, 1.0f, lr / std::sqrt (ll * rr)) : 0.0f);
+    return juce::var (out);
+}
+
 // ---- plugin windows ------------------------------------------------------------------------------------------
 
 Session::Slot* Session::findRef (const juce::String& ref)
@@ -1214,6 +1404,13 @@ Session::Slot* Session::findRef (const juce::String& ref)
     return nullptr;
 }
 
+void Session::dropWatch (Slot& s)
+{
+    if (s.watch != nullptr && s.node != nullptr)
+        s.node->getProcessor()->removeListener (s.watch.get());
+    s.watch.reset();
+}
+
 juce::String Session::openEditor (const juce::String& ref)
 {
     for (auto& [key, s] : slots)
@@ -1221,17 +1418,31 @@ juce::String Session::openEditor (const juce::String& ref)
         {
             if (auto it = editors.find (key); it != editors.end())
             {
-                it->second->toFront (true);
+                it->second->raise();
                 return {};
             }
             auto* proc = s.node->getProcessor();
             auto* ed = proc->hasEditor() ? proc->createEditorIfNeeded() : nullptr;
             if (ed == nullptr)
                 return ref + " has no window";
-            const auto k = key;
-            editors[key] = std::make_unique<EditorWindow> (proc->getName() + "  (" + ref + ")", ed, [this, k]
+            if (! s.windowed && s.watch != nullptr)
+                s.savedGen = s.watch->gen.load();  // what loading did is not an edit
+            s.windowed = true;
+            editors[key] = std::make_unique<EditorWindow> (proc->getName() + "  (" + ref + ")", ed, [this] (EditorWindow* w)
             {
-                juce::MessageManager::callAsync ([this, k] { editors.erase (k); });
+                juce::MessageManager::callAsync ([this, w]
+                {
+                    // found by the window, not its key: adopt() may have moved it to another key
+                    for (auto it = editors.begin(); it != editors.end(); ++it)
+                        if (it->second.get() == w)
+                        {
+                            if (auto si = slots.find (it->first); si != slots.end())
+                                if (auto& sl = si->second; sl.watch == nullptr || sl.watch->gen.load() == sl.savedGen)
+                                    sl.windowed = false;  // nothing left to save
+                            editors.erase (it);
+                            break;
+                        }
+                });
             });
             return {};
         }
@@ -1251,6 +1462,114 @@ juce::String Session::saveState (const juce::String& ref, const juce::File& to)
         return ref + " has no state to save";
     to.getParentDirectory().createDirectory();
     return to.replaceWithData (data.getData(), data.getSize()) ? juce::String() : "could not write " + to.getFullPathName();
+}
+
+juce::String Session::listParams (const juce::String& ref, const juce::String& query, juce::Array<juce::var>& out)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    const auto q = query.trim().toLowerCase();
+    auto& params = s->node->getProcessor()->getParameters();
+    for (int i = 0; i < params.size(); ++i)
+    {
+        auto* p = params[i];
+        const auto name = p->getName (512);
+        if (name.startsWith ("MIDI CC ") || (q.isNotEmpty() && ! name.toLowerCase().contains (q)))
+            continue;
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("index", i);
+        o->setProperty ("name", name);
+        o->setProperty ("value", std::round (p->getValue() * 10000.0) / 10000.0);
+        o->setProperty ("text", p->getCurrentValueAsText());
+        if (const int steps = p->getNumSteps(); p->isDiscrete() || (steps > 1 && steps < 1000))
+            o->setProperty ("steps", steps);
+        if (const auto label = p->getLabel(); label.isNotEmpty())
+            o->setProperty ("label", label);
+        out.add (juce::var (o));
+    }
+    return {};
+}
+
+juce::String Session::paramText (const juce::String& ref, const juce::String& name, float value, juce::String& text)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    juce::String error;
+    auto* proc = s->node->getProcessor();
+    const int idx = findParam (*proc, name, error);
+    if (idx < 0)
+        return error;
+    text = proc->getParameters()[idx]->getText (juce::jlimit (0.0f, 1.0f, value), 512).trim();
+    return {};
+}
+
+juce::String Session::paramValue (const juce::String& ref, const juce::String& name, const juce::String& text, float& value, juce::String& note)
+{
+    auto* s = findRef (ref);
+    if (s == nullptr || ! s->plugin)
+        return "no plugin loaded at " + ref;
+    juce::String error;
+    auto* proc = s->node->getProcessor();
+    const int idx = findParam (*proc, name, error);
+    if (idx < 0)
+        return error;
+    value = valueForText (*proc->getParameters()[idx], text, note, error, false);
+    return value < 0.0f ? error : juce::String();
+}
+
+juce::var Session::windowEdits() const
+{
+    auto* o = new juce::DynamicObject();
+    for (auto& [key, s] : slots)
+        if (s.windowed && s.watch != nullptr)
+            o->setProperty (juce::Identifier (s.ref),
+                            juce::var (juce::Array<juce::var> { s.watch->gen.load(), s.savedGen, editors.count (key) > 0 }));
+    return juce::var (o);
+}
+
+juce::String Session::adopt (const juce::String& ref, const juce::File& file, const juce::String& stateName, const juce::var& params)
+{
+    auto at = slots.end();
+    for (auto it = slots.begin(); it != slots.end(); ++it)
+        if (it->second.ref == ref)
+            at = it;
+    if (at == slots.end() || ! at->second.plugin)
+        return "no plugin loaded at " + ref;
+    auto& s = at->second;
+    // read the count first: an edit made while the state is written is saved by the next adopt
+    const int gen = s.watch != nullptr ? s.watch->gen.load() : 0;
+    if (auto err = saveState (ref, file); err.isNotEmpty())
+        return err;
+    const auto oldKey = at->first;
+    const auto newKey = s.keyHead + vst3Identity (s.path, s.shell, stateName, s.instrument, s.keyed, s.outs) + "#0";
+    if (newKey != oldKey)
+    {
+        if (slots.count (newKey) > 0)
+            return "another device is already loaded as " + stateName;
+        auto moved = slots.extract (oldKey);
+        moved.key() = newKey;
+        moved.mapped().key = newKey;
+        slots.insert (std::move (moved));
+        if (auto ed = editors.extract (oldKey); ! ed.empty())
+        {
+            ed.key() = newKey;
+            editors.insert (std::move (ed));
+        }
+        for (auto& w : probeWants)
+            if (w.slot == oldKey)
+                w.slot = newKey;
+    }
+    auto& now = slots.at (newKey);
+    // its settings are in the state now: the spec that follows gives these, and none goes back to an old value
+    now.applied = juce::JSON::toString (params, true);
+    now.preParams.clear();
+    now.staticValues.clear();
+    now.savedGen = gen;
+    if (editors.count (newKey) == 0 && (now.watch == nullptr || now.watch->gen.load() == gen))
+        now.windowed = false;
+    return {};
 }
 
 }  // namespace tt

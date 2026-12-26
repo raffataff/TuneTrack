@@ -88,6 +88,11 @@ public:
         : FaustNode ("faust:" + name, d->getNumInputs(), d->getNumOutputs()), fx (d)
     {
         fx->buildUserInterface (&ui);
+        reduces = name == "compressor" || name == "gate" || name == "limiter";
+        auto& zones = ui.getLabelMap();
+        auto zone = [&] (const char* label) { auto it = zones.find (label); return it == zones.end() ? nullptr : it->second; };
+        if (name == "compressor") { boost = zone ("makeup"); blend = zone ("mix"); }
+        if (name == "limiter")    boost = zone ("gain");
     }
 
     bool setParam (const juce::String& name, float value) override
@@ -152,6 +157,7 @@ public:
             if (a != nullptr)
                 autoSet (*a, t0);
             fx->compute (n, in, out);
+            measure (in, out, n);
             return;
         }
         float* pin[8];
@@ -165,9 +171,33 @@ public:
             fx->compute (k, pin, pout);
             i += k;
         }
+        measure (in, out, n);
     }
 
 private:
+    // What went in against what came out, with the make-up gain taken off again: the level these effects took away.
+    void measure (float* const* in, float* const* out, int n)
+    {
+        if (! reduces)
+            return;
+        float a = 0.0f, b = 0.0f;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                a += in[c][i] * in[c][i];
+                b += out[c][i] * out[c][i];
+            }
+        if (a < 1.0e-9f * (float) n)
+            return;  // silence in: nothing to take away
+        const float up = boost != nullptr ? std::pow (10.0f, *boost / 20.0f) : 1.0f;
+        const float idle = blend != nullptr ? (1.0f - *blend) + *blend * up : up;  // its gain when it does nothing
+        const float db = 10.0f * std::log10 (a * idle * idle / juce::jmax (b, 1.0e-12f));
+        if (db > reduction.load (std::memory_order_relaxed))
+            reduction.store (juce::jmin (db, 90.0f), std::memory_order_relaxed);
+    }
+
+    float* boost = nullptr;
+    float* blend = nullptr;
     std::unique_ptr<::dsp> fx;
     MapUI ui;
     std::map<std::string, float> values;
@@ -230,7 +260,7 @@ public:
     bool setParam (const juce::String& name, float value) override
     {
         const auto key = name.toStdString();
-        if (key == "freq" || key == "gain" || key == "gate" || ! poly->has (key))
+        if (played (key) || ! poly->has (key))
             return false;
         values[key] = value;
         if (! isAutomated (key))
@@ -240,7 +270,7 @@ public:
 
     std::vector<float*> zonesFor (const std::string& label) override
     {
-        if (label == "freq" || label == "gain" || label == "gate")  // played by the notes
+        if (played (label))
             return {};
         return poly->zones (label);
     }
@@ -261,7 +291,11 @@ public:
             poly->setAll (k, v);
     }
 
-    void reset() override { poly->silence(); }
+    void reset() override
+    {
+        poly->silence();
+        poly->setAll ("bend", 0.0f);
+    }
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) override
     {
@@ -302,12 +336,23 @@ public:
             if (m.isNoteOn())             poly->keyOn (0, m.getNoteNumber(), m.getVelocity());
             else if (m.isNoteOff())       poly->keyOff (0, m.getNoteNumber(), 0);
             else if (m.isAllNotesOff() || m.isAllSoundOff()) poly->allNotesOff (m.isAllSoundOff());
+            else if (m.isPitchWheel())
+            {
+                const float v = (float) m.getPitchWheelValue() - 8192.0f;
+                poly->setAll ("bend", v / (v > 0.0f ? 8191.0f : 8192.0f));
+            }
         }
         run (n);
         midi.clear();
     }
 
 private:
+    // Controls the notes and the pitch wheel move, not a setting.
+    static bool played (const std::string& label)
+    {
+        return label == "freq" || label == "gain" || label == "gate" || label == "bend";
+    }
+
     std::unique_ptr<Poly> poly;
     std::map<std::string, float> values;
     bool perSample;

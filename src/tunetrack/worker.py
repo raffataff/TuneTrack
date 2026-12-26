@@ -307,6 +307,7 @@ def _run_dd(specs: list[dict], audio: np.ndarray | None, sr: int, bpm: float, du
             p.compile()
             if midi:
                 _load_midi_faust(p, midi)
+                _bend_faust(p, midi, sr, duration)
         elif dev["type"] == "faust":
             p = eng.make_faust_processor(name)
             p.set_dsp_string(dev["dsp_sc"] if sc and dev.get("dsp_sc") else dev["dsp"])
@@ -365,6 +366,19 @@ def _load_midi_faust(p, midi: str) -> None:
         notes, _ = _midi_events(midi)
         for on, off, key, vel in notes:
             p.add_midi_note(key, vel, on, max(0.001, off - on))
+
+
+def _bend_faust(p, midi: str, sr: int, duration: float) -> None:
+    """The pitch wheel on a built-in synth: DawDreamer drops it, so it goes to the synth's bend control."""
+    bends: list = []
+    _midi_events(midi, bends)
+    name = next((d["name"] for d in p.get_parameters_description() if d["name"].endswith("/bend")), None)
+    if not bends or name is None:
+        return
+    lane = np.zeros(int(round(duration * sr)) + 1, dtype=np.float32)
+    for t, v in bends:
+        lane[int(t * sr):] = v / (8191.0 if v > 0 else 8192.0)
+    p.set_automation(name, lane)
 
 
 def cmd_render(spec_path: str) -> None:
@@ -483,6 +497,23 @@ def cmd_import_preset(spec_path: str) -> None:
     if entry.get("host") == "pedalboard":
         p = _pb_plugin({**entry, "preset": spec["preset"]})
         Path(spec["state_out"]).write_bytes(p.raw_state)
+    elif spec["preset"].lower().endswith(".mdrp"):
+        # MODO DRUM kit: DawDreamer can't read it; swap the kit into a default state, load that, let MODO re-save.
+        from tunetrack.modo import kit_state
+        out = Path(spec["state_out"])
+        tmp, default = out.with_suffix(".mdrp.tmp"), out.with_suffix(".default.tmp")
+        eng = _engine(48000, 120)
+        try:
+            eng.make_plugin_processor("default", entry["path"]).save_state(str(default))
+            tmp.write_bytes(kit_state(default.read_bytes(), spec["preset"]))
+            p = _dd_plugin(eng, "imp_kit", {**entry, "state": str(tmp)})
+            _process_briefly(eng, p)
+            p.save_state(str(out))
+        finally:
+            tmp.unlink(missing_ok=True)
+            default.unlink(missing_ok=True)
+        _result({"ok": True, "via": "MODO DRUM kit swapped into the plugin state"})
+        return
     else:
         eng = _engine(48000, 120)
         try:
@@ -538,8 +569,11 @@ def cmd_params(spec_path: str) -> None:
             nm = d["name"]
             if nm.startswith("MIDI CC ") or (q and q not in nm.lower()):
                 continue
-            out.append({"index": d["index"], "name": nm, "value": round(float(p.get_parameter(d["index"])), 4),
-                        "text": str(p.get_parameter_text(d["index"])), "steps": d.get("numSteps")})
+            row = {"index": d["index"], "name": nm, "value": round(float(p.get_parameter(d["index"])), 6),
+                   "text": str(p.get_parameter_text(d["index"])), "steps": d.get("numSteps")}
+            if d.get("label"):
+                row["label"] = str(d["label"])
+            out.append(row)
     _result({"params": out[: int(spec.get("limit", 300))], "total": len(out)})
 
 

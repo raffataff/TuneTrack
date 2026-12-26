@@ -1,0 +1,12 @@
+/* The Desk's Tab panel (tab.js) */
+#panel-tab.active { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+#tabBar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; min-height: 30px; border-bottom: 1px solid #22303a; flex-wrap: wrap; }
+#tabBar .field select { height: 22px; font-size: 11px; }
+.tabChip { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 4px 0 8px; font: 11px var(--mono); color: var(--ink); background: var(--face); border: 1px solid var(--line2); border-radius: 3px; cursor: pointer; }
+.tabChip:hover { border-color: var(--amber-d); }
+.tabChip i, #tabBar > i { font-style: normal; color: #c59cf0; font-size: 10px; }
+.tabChip b { font-weight: normal; color: var(--muted); padding: 0 4px; }
+.tabChip b:hover { color: var(--amber); }
+#tabWrap { position: relative; overflow: auto; min-height: 0; }
+#tabCv { position: sticky; left: 0; top: 0; display: block; }
+#tabSpace { pointer-events: none; }

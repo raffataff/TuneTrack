@@ -115,3 +115,53 @@ def test_png(tmp_path):
     rep, curves = scope.measure(a, SR)
     out = scope.scope_png(a, SR, rep, curves, tmp_path / "s.png", "test", [(0.0, "1"), (2.0, "2")])
     assert (tmp_path / "s.png").stat().st_size > 10000
+
+
+def test_a_split_kit_is_judged_as_drums_and_whole(tmp_path):
+    """The pieces of a split kit are drums with no notes of their own; the kit's name means all of them, and the
+    group bus is not blamed for what one piece does."""
+    from tunetrack import api, engine, listening
+    api.project_new("Kit", folder=str(tmp_path / "kit"), tempo=120, key="D minor")
+    kit = api.track_add("Kit", "kit:909")
+    api.track_add("Pad", "synth:pad")
+    api.drums("Kit", {"kick": "x...x...x...x...", "snare": "....x.......x..."}, bars=2)
+    api.write("Pad", "D4:w F4")
+    p = api.load(None)
+    t = next(x for x in p.tracks if x.kind == "midi" and x.name.startswith("Kit"))
+    outs = engine.outputs_of(p, t)
+    assert outs, kit
+    r = engine.Renderer(p)
+    r.run()
+    stems = listening.scope_stems(p, r.post, 0, r.master.shape[1])
+    assert "Pad" in stems and not stems["Pad"][2] and stems["Pad"][1]
+    pieces = [n for n in stems if n != "Pad"]
+    assert pieces and all(stems[n][2] and not stems[n][1] for n in pieces)
+    assert not any(n.endswith("(bus)") for n in stems)
+    whole = api.scope(target=t.name, images=False)
+    assert whole["loudness"]["integrated_lufs"] is not None
+    bus = next(x for x in p.tracks if x.kind == "bus")
+    assert listening.scope_part(p, bus) == ([], True)
+
+
+def test_a_file_without_a_project_leaves_its_folder_alone(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    from tunetrack import api, config
+    monkeypatch.setattr(config, "HOME", tmp_path / "home")
+    monkeypatch.setattr(api, "_state", dict)
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    sf.write(theirs / "ref.wav", stereo_pink(4).T, SR)
+    rep = api.scope(target=str(theirs / "ref.wav"))
+    assert rep["target"] == "ref.wav" and rep["png"].startswith(str(tmp_path / "home"))
+    assert [f.name for f in theirs.iterdir()] == ["ref.wav"]
+
+
+def test_a_part_gets_no_advice_meant_for_a_mix():
+    """Drum hits far above their body, over the ceiling: normal for a part, a fault only in the mix."""
+    a = stereo_pink() * 0.02
+    a[:, ::SR // 2] = 1.2
+    assert any(w.startswith("very peaky") for w in scope.measure(a, SR)[0]["warnings"])
+    rep, _ = scope.measure(a, SR, drums=True, part=True)
+    assert rep["loudness"]["psr_median_lu"] > 16
+    assert not any(w.startswith(("very peaky", "true peak", "squashed")) for w in rep["warnings"])

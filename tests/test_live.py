@@ -79,7 +79,45 @@ def test_muted_and_soloed_tracks_stay_loaded_but_silent(proj):
     spec, _ = live.build_spec(api.load())
     by = {t["name"]: t for t in spec["tracks"]}
     assert by["Kick"]["on"] is False and by["Kick"]["source"] is not None
-    assert by["Audio"]["on"] is True and by["Harp"]["on"] is False and by["Harp"]["source"] is None
+    assert by["Audio"]["on"] is True and by["Harp"]["on"] is False and by["Harp"]["source"] is not None
+    api.track_update("Audio", solo=False)
+    spec2, _ = live.build_spec(api.load())
+    # un-soloing changes nothing but the fader flags: no instrument is loaded again
+    strip = lambda t: {k: v for k, v in t.items() if k != "on"}  # noqa: E731
+    assert [strip(t) for t in spec2["tracks"]] == [strip(t) for t in spec["tracks"]]
+    assert {t["name"]: t["on"] for t in spec2["tracks"]}["Harp"] is True
+
+
+@pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
+def test_solo_switches_strips_at_once_and_reloads_nothing(proj, tmp_path, monkeypatch):
+    import soundfile as sf
+    from tunetrack import livehost
+
+    def against_offline(name):
+        p = api.load()
+        r = engine.Renderer(p)
+        r.run()
+        player.engine.render(tmp_path / name, r.n)
+        got, _ = sf.read(str(tmp_path / name), dtype="float32", always_2d=True)
+        return live.compare(r.master, got.T, r.sr)["residual_db"]
+
+    player = live.Player(proj.path, no_device=True)
+    monkeypatch.setattr(livehost, "_player", player)
+    monkeypatch.setattr(livehost, "_view", proj.path)
+    try:
+        nodes = player.loaded["nodes"]
+        api.track_update("Harp", solo=True)
+        assert livehost.audible(proj.path) == {"live": True}   # the flags, before any reload
+        assert against_offline("solo.wav") < -60
+        res = player.sync()
+        assert res["nodes"] == nodes and not res["warnings"]   # every instrument stayed loaded
+        api.track_update("Harp", solo=False)
+        api.track_update("Kick", mute=True)
+        livehost.audible(proj.path)
+        assert against_offline("unsolo.wav") < -60
+        assert player.sync()["nodes"] == nodes
+    finally:
+        player.close()
 
 
 @pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
@@ -149,6 +187,30 @@ def test_the_editor_server_hosts_one_engine_that_follows_the_desk(proj, monkeypa
         assert server.live_stop()["playing"] is False
     finally:
         assert server.live_off()["on"] is False
+        livehost.off()
+
+
+@pytest.mark.skipif(not live.engine_runs(), reason="the live engine is not built, or Windows will not start it (engine/README.md)")
+def test_the_engine_is_loaded_ahead_and_stays_loaded_while_live_is_off(proj, monkeypatch):
+    import time
+    from tunetrack import livehost, server
+    monkeypatch.setattr(livehost, "NO_DEVICE", True)
+    try:
+        server.live_warm()                                 # what the app does at start-up: load, no audio device
+        for _ in range(300):
+            st = server.live_state()
+            if st["warm"] and not st["loading"]:
+                break
+            time.sleep(0.1)
+        assert st["warm"] and not st["on"] and not st["error"] and st["view"] == str(proj.path)
+        pid = livehost._player.engine.proc.pid
+        assert server.live_play(beat=0.0)["on"] and livehost._player.engine.proc.pid == pid  # nothing reloaded
+        st = server.live_off()                             # LIVE off: the device goes, the plugins stay
+        assert st["on"] is False and st["warm"] is True and livehost._player.engine.alive()
+        assert server.live_play(beat=0.0)["on"] and livehost._player.engine.proc.pid == pid
+    finally:
+        livehost.off()
+    assert server.live_state()["warm"] is False and livehost._player is None
 
 
 def test_a_master_insert_window_names_the_engines_master_slot(proj, monkeypatch):
@@ -573,3 +635,65 @@ def test_a_mono_sidechain_input_hears_both_sides_of_its_key(tmp_path):
     level = {k: float(np.sqrt(np.mean(v[sr // 2:] ** 2))) for k, v in out.items()}
     assert level["right"] < level["none"] * 0.9, level  # the key on the right is heard: Nova ducks
     assert live.compare(out["both"].T, out["right"].T, sr)["residual_db"] < -60, level
+
+
+def _within(seconds: float, job):
+    """job(), or a failure when it is still running after `seconds` (it would wait on its own lock for half an hour)."""
+    import threading
+    got: dict = {}
+
+    def go():
+        try:
+            got["value"] = job()
+        except BaseException as e:  # noqa: BLE001 - raised below, in the test's own thread
+            got["error"] = e
+
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    th.join(seconds)
+    assert not th.is_alive(), "the render hangs"
+    if "error" in got:
+        raise got["error"]
+    return got["value"]
+
+
+@ENGINE_RUNS
+def test_tracks_exactly_alike_share_one_render(tmp_path):
+    api.project_new("Twins", folder=str(tmp_path / "twins"), tempo=120)
+    kick = {"type": "synth", "name": "drums", "params": {"kdecay": 0.2}}
+    for name in ("One", "Two"):
+        api.track_add(name, kick)
+        api.write(name, "C2:q C2 C2 C2 | C2:q C2 C2 C2")
+    api.track_add("Pad", "synth:organ")
+    api.write("Pad", "C3:w C3:w")
+    api.track_add("Free", "synth:organ")
+    api.write("Free", "C3:w C3:w")
+    api.fx_add("Pad", {"type": "builtin", "name": "compressor", "params": DUCK}, sidechain="Two")  # keyed by the twin
+    r = engine.Renderer(api.load(), backend="engine")
+    rep = _within(90, r.run)
+    one, two, pad, free = (r.pre[t.id] for t in r.p.tracks)
+    assert not rep.get("missing") and not rep["warnings"], rep["warnings"]
+    assert np.abs(one).max() > 0.05 and np.array_equal(one, two)
+    rms = lambda x: float(np.sqrt(np.mean(x[:, : 4 * r.sr] ** 2)))  # noqa: E731
+    assert rms(pad) < 0.7 * rms(free)  # it hears its key
+    again = _within(90, engine.Renderer(api.load(), backend="engine").run)
+    assert {v["render"] for v in again["tracks"].values()} == {"cached"}
+
+
+@ENGINE_RUNS
+def test_sampled_tracks_alike_but_for_their_inserts_render_without_the_engines_sfz_player(tmp_path, monkeypatch):
+    """TuneTrack's own SFZ player: the plain track's render is also the dry stem of the one with an insert."""
+    from tunetrack import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config", lambda: {**real(), "sfz_player": "tunetrack"})
+    sfz = _sfz(tmp_path / "inst")
+    api.project_new("Dry", folder=str(tmp_path / "dry"), tempo=120)
+    for name, fx in (("Plain", []), ("Alike", []), ("Wet", [{"type": "builtin", "name": "gain", "params": {"gain_db": -6}}])):
+        api.track_add(name, f"sfz:{sfz}", fx=fx)
+        api.write(name, "C4:q C4 C4 C4")
+    r = engine.Renderer(api.load(), backend="engine")
+    rep = _within(90, r.run)
+    plain, alike, wet = (r.pre[t.id] for t in r.p.tracks)
+    assert not rep.get("missing") and np.abs(plain).max() > 0.01
+    assert np.array_equal(plain, alike)
+    assert np.abs(wet).max() == pytest.approx(np.abs(plain).max() * 10 ** (-6 / 20), rel=0.02)

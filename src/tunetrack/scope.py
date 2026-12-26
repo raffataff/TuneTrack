@@ -467,7 +467,8 @@ def measure(audio: np.ndarray, sr: int, where: Callable[[float], str] | None = N
     warns: list[str] = []
     rep: dict = {"duration_s": round(audio.shape[1] / sr, 1)}
     rep["loudness"], w, curves = loudness(audio, sr, where)
-    warns += w
+    if not part:  # a drum track is peaky and a pad is not, and the ceiling is the master's: advice for a mix only
+        warns += w
     rep["stereo"], w = stereo(audio, sr, where)
     warns += w
     rep["spectrum"], w, spec = spectrum(audio, sr)

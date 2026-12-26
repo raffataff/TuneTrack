@@ -19,13 +19,13 @@ window.Tracking = (() => {
   let punch = null, armedSig = "", starting = false, lastDone = null, keysOn = false, peaksGen = 0;
 
   const NEED_LIVE = "Recording runs on the live engine: switch LIVE on first (it plays through your audio interface).";
-  const NO_PUNCH = "Punch records the loop region: set one first (shift-drag on the ruler).";
+  const NO_PUNCH = "Punch records between the punch points: set them first (I and O at the playhead, Alt-drag on the ruler, or the ruler's right-click menu). Without them it uses the loop region.";
   function needLive() { if (liveMode()) return true; toast(NEED_LIVE); return false; }
   const inLabel = (t) => t.input && t.input.length ? "IN " + t.input.join("+") : "NO INPUT";
 
   // ------------------------------------------------------------ track headers
   function headerButtons(t) {
-    if (t.kind === "bus") return "";
+    if (t.kind === "bus" || t.kind === "output") return "";  // a kit is armed on its own track
     const a = armed(t.id);
     const tip = t.kind === "audio" ? "Arm: record this track's input"
       : `Arm: ${a.keyboard ? `the keyboard ${esc(a.keyboard)}` : "any MIDI keyboard"} plays and records this track. Right-click: choose the keyboard`;
@@ -95,7 +95,9 @@ window.Tracking = (() => {
   countIn.onchange = () => store("tt.countin", countIn.value);
   // PUNCH: ● records only the loop region: once and stops by itself, or with LOOP on a pass each time round until stopped
   let punchOn = store("tt.punch") === "1";
-  punchBtn.onclick = () => { punchOn = !punchOn; store("tt.punch", punchOn ? "1" : "0"); sync(); if (punchOn && S.doc && !S.doc.loop) toast(NO_PUNCH, true); };
+  punchBtn.onclick = () => { punchOn = !punchOn; store("tt.punch", punchOn ? "1" : "0"); sync(); drawArrangement(); if (punchOn && S.doc && !punchRange()) toast(NO_PUNCH, true); };
+  // the punch points (the red flags on the ruler), or the loop region where there are none
+  const punchRange = () => (S.doc && (S.doc.punch || S.doc.loop)) || null;
   // quantise on record: the grid the recorded notes' starts are moved to, in beats (0 = as played)
   recQ.value = store("tt.recq") || "0";
   if (!recQ.value) recQ.value = "0";
@@ -110,9 +112,9 @@ window.Tracking = (() => {
     if (!S.doc || starting || !needLive()) return;
     const any = Object.values(armedMap()).some((a) => a.arm);
     if (!any) { toast("No track is armed. Press R on the track to record on (an audio track needs its input chosen first)."); return; }
-    const lp = S.doc.loop;
-    if (punchOn && !lp) { toast(NO_PUNCH); return; }
-    const where = punchOn ? { beat: lp.start, until: lp.end, loop: !!S.loopOn } : { beat: S.playhead, loop: S.loopOn && !!lp };
+    const lp = S.doc.loop, pr = punchRange();
+    if (punchOn && !pr) { toast(NO_PUNCH); return; }
+    const where = punchOn ? { beat: pr.start, until: pr.end, loop: !!S.loopOn } : { beat: S.playhead, loop: S.loopOn && !!lp };
     starting = true; punch = where.beat; window.Studio?.hush();
     try {
       liveState(await api("live_record", { ...where, count_in: +countIn.value, quantise: quant(), take: take() }));
@@ -263,24 +265,26 @@ window.Tracking = (() => {
       fetch("/api/peaks?file=" + encodeURIComponent(file) + (S.take ? "&take=" + encodeURIComponent(S.take) : ""))
         .then(async (r) => { if (r.ok) { p.rate = +r.headers.get("X-Peaks-Per-Sec") || 200; p.data = new Uint8Array(await r.arrayBuffer()); } else p.data = null; })
         .catch(() => {})
-        .finally(() => { p.busy = false; if (document.body.dataset.room === "desk") drawArrangement(); });
+        .finally(() => { p.busy = false; if (document.body.dataset.room === "desk") { drawArrangement(); drawRoll(); } });
     }
     return p.data && p.data.length ? p : null;
   }
   // Min/max about the clip's middle, one column a pixel, only what is on screen. A clip plays its file from
-  // `offset` seconds: at its own tempo when stretched (`bpm`), otherwise following the tempo map.
-  function wave(g, c, x, w, top, h, col) {
+  // `offset` seconds: at its own tempo when stretched (`bpm`), otherwise following the tempo map. at: the waveform
+  // editor's own view ({zoom, sx, vw, gain, fill}); without it the arrangement's.
+  function wave(g, c, x, w, top, h, col, at = null) {
     const p = c.file && peaksOf(c.file); if (!p) return false;
-    const sx = lanesWrap.scrollLeft, x0 = Math.max(Math.floor(x), Math.floor(sx)), x1 = Math.min(Math.ceil(x + w), Math.ceil(sx + lanesWrap.clientWidth));
+    const zoom = at ? at.zoom : S.zoom, gain = at ? at.gain : 1;
+    const sx = at ? at.sx : lanesWrap.scrollLeft, x0 = Math.max(Math.floor(x), Math.floor(sx)), x1 = Math.min(Math.ceil(x + w), Math.ceil(sx + (at ? at.vw : lanesWrap.clientWidth)));
     const pk = p.data, n = pk.length, rate = p.rate, off = c.offset || 0, mid = top + h / 2, s0 = beatToSec(c.start);
     const flat = !(S.doc.tempo_changes || []).length, spb = 60 / (c.bpm || S.doc.tempo);
-    const fileSec = (b) => off + (c.bpm || flat ? (b - c.start) * spb : beatToSec(b) - s0);
-    g.fillStyle = col + "cc";
-    let a = fileSec(c.start + (x0 - x) / S.zoom);
+    const fileSec = window.Warp?.fileSec(c) || ((b) => off + (c.bpm || flat ? (b - c.start) * spb : beatToSec(b) - s0));  // hit markers: warped
+    g.fillStyle = at?.fill || col;
+    let a = fileSec(c.start + (x0 - x) / zoom);
     for (let px = x0; px < x1; px++) {
-      const b = fileSec(c.start + (px + 1 - x) / S.zoom), i0 = Math.max(0, Math.floor(a * rate)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(b * rate)));
+      const b = fileSec(c.start + (px + 1 - x) / zoom), i0 = Math.max(0, Math.floor(a * rate)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(b * rate)));
       let m = 0; for (let i = i0; i < i1; i++) if (pk[i] > m) m = pk[i];
-      if (m) { const ah = Math.max(1, m / 255 * h); g.fillRect(px, mid - ah / 2, 1, ah); }
+      if (m) { const ah = Math.min(h, Math.max(1, m / 255 * h * gain)); g.fillRect(px, mid - ah / 2, 1, ah); }
       a = b;
     }
     return true;
@@ -335,5 +339,5 @@ window.Tracking = (() => {
       ...(c.kind === "audio" && /^audio\/rec\//.test(c.file || "") ? [[`Hear pass ${n} here on all tracks recorded with it`, () => act("comp", { ...args, group: true })]] : [])];
   }
 
-  return { headerButtons, headerInst, bindHeader, meters, sync, stopped, overlay, compStart, compDrag, compDrop, clipMenu, recording, record, wave };
+  return { punchOn: () => punchOn, headerButtons, headerInst, bindHeader, meters, sync, stopped, overlay, compStart, compDrag, compDrop, clipMenu, recording, record, wave };
 })();

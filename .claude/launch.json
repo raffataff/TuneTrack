@@ -4,8 +4,26 @@
     {
       "name": "tunetrack-ui",
       "runtimeExecutable": ".venv/Scripts/tunetrack.exe",
-      "runtimeArgs": ["serve"],
+      "runtimeArgs": [
+        "serve"
+      ],
       "port": 7373
+    },
+    {
+      "name": "solo-check",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "output/_preview/solo_check.py"
+      ],
+      "port": 7398
+    },
+    {
+      "name": "usage-check",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "output/_preview/usage_check.py"
+      ],
+      "port": 7397
     }
   ]
 }

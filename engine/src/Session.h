@@ -12,6 +12,8 @@
 
 namespace tt
 {
+struct ParamWatch;  // Session.cpp: counts a plugin's own setting changes (its window)
+
 class Session
 {
 public:
@@ -49,6 +51,8 @@ public:
     juce::String mix (const juce::var& changes);
 
     juce::var peaks();
+    juce::var reductions();  // {ref: dB} of each built-in compressor, gate and limiter, the most since the last look
+    juce::var stereo();      // [left rms, right rms, correlation -1..1] of the mix since the last look
     void resetBuiltIns();  // clear the state of every built-in synth, effect and SFZ instrument (not the hosted plugins)
     int latency() const { return totalLatency; }
 
@@ -73,6 +77,19 @@ public:
     juce::String openEditor (const juce::String& ref);
     void closeEditors();
     juce::String saveState (const juce::String& ref, const juce::File& to);
+
+    // A plugin's parameters as the live instance has them: [{index, name, value, text, steps?, label?}] (query:
+    // names containing it). Empty string on success, else the problem.
+    juce::String listParams (const juce::String& ref, const juce::String& query, juce::Array<juce::var>& out);
+    // The text a parameter shows at a 0..1 value, and the 0..1 value that shows a text ("-1 dB"), without moving it.
+    juce::String paramText (const juce::String& ref, const juce::String& name, float value, juce::String& text);
+    juce::String paramValue (const juce::String& ref, const juce::String& name, const juce::String& text, float& value, juce::String& note);
+    // Settings changed in plugin windows: {ref: [changes, changes saved, window open]} for every plugin whose
+    // window is open, or was and what was done in it is not saved yet.
+    juce::var windowEdits() const;
+    // Save the plugin at `ref` to `file` and keep this instance playing as the device the next spec describes:
+    // the same plugin with that state file and `params` (its window stays open, nothing reloads).
+    juce::String adopt (const juce::String& ref, const juce::File& file, const juce::String& stateName, const juce::var& params);
 
     // Writes the plugins found in a VST3 file to an XML file. Run in a process of its own (see loadPlugin).
     static bool describe (const juce::String& pluginPath, const juce::File& out);
@@ -100,8 +117,16 @@ private:
         juce::String autoSig, faustSig;
         std::vector<std::pair<int, AutoPts>> autoParams;
         std::map<int, float> preAuto, staticValues;
+        // settings: each one the spec sets, as it was before (put back when the spec stops setting it)
+        std::map<int, float> preParams;
+        // a hosted plugin: what its identity is made of (adopt makes it again), and the edits made in its window
+        juce::String keyHead, path, shell;
+        bool instrument = false, keyed = false, outs = false;
+        std::shared_ptr<ParamWatch> watch;
+        bool windowed = false;  // its window is open, or was and what was done in it is not saved yet
+        int savedGen = 0;
     };
-    struct Strip { Graph::Node::Ptr head, tap, fader; };
+    struct Strip { Graph::Node::Ptr head, tap, fader, inst; };  // inst: an instrument whose outputs feed other strips
     struct ProbeWant { juce::String slot, ref; Graph::Node::Ptr midi, meter; int channel, note, velocity; };
     class EditorWindow;
 
@@ -117,11 +142,12 @@ private:
     void rebuildAll();  // lanes, their latency, the session's graph, the faders' latency
     void updateLatencies();
     Slot* findRef (const juce::String& ref);
+    void dropWatch (Slot&);
 
     Transport& transport;
     juce::AudioPluginFormatManager formats;
     std::map<juce::String, std::unique_ptr<juce::OwnedArray<juce::PluginDescription>>> typeCache;
-    Graph::Node::Ptr outNode;
+    Graph::Node::Ptr outNode, monitor;
     std::map<juce::String, Slot> slots, next;
     std::map<juce::String, int> seen;
     std::map<juce::String, Strip> strips;

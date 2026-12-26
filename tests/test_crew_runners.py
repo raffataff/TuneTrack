@@ -248,9 +248,16 @@ def test_normalise_claude():
         {"type": "tool", "name": "mcp__tunetrack__status", "input": {}, "id": "toolu_1"},
         {"type": "tool_result", "name": "mcp__tunetrack__status", "ok": True, "id": "toolu_1"},
         {"type": "text", "text": "OK"},
-        {"type": "usage", "input_tokens": 115, "output_tokens": 3, "cached_tokens": 105, "cost_usd": 0.0123},
+        {"type": "usage", "input_tokens": 115, "output_tokens": 3, "cached_tokens": 105, "billing": "plan",
+         "cost_usd": None},  # a plan sign-in (apiKeySource none): its API-rate price is not money spent
     ]
     assert n.ok is True and n.result == "OK"
+
+
+def test_claude_on_an_api_key_reports_dollars():
+    lines = [CLAUDE_LINES[0].replace('"apiKeySource":"none"', '"apiKeySource":"ANTHROPIC_API_KEY"'), CLAUDE_LINES[-1]]
+    ev, _n = _feed("claude", lines)
+    assert ev[-1]["billing"] == "api" and ev[-1]["cost_usd"] == 0.0123
 
 
 def test_normalise_claude_auth_failure():
@@ -268,7 +275,8 @@ def test_normalise_codex():
         {"type": "tool", "name": "mcp__tunetrack__status", "input": {}, "id": "item_0"},
         {"type": "tool_result", "name": "mcp__tunetrack__status", "ok": True, "id": "item_0"},
         {"type": "text", "text": "OK"},
-        {"type": "usage", "input_tokens": 58649, "output_tokens": 118, "cached_tokens": 45952, "cost_usd": None},
+        {"type": "usage", "input_tokens": 58649, "output_tokens": 118, "cached_tokens": 45952, "billing": "plan",
+         "cost_usd": None},
     ]
     assert n.ok is True and n.result == "OK"
 
@@ -290,7 +298,8 @@ def test_normalise_kilo():
         {"type": "tool", "name": "mcp__tunetrack__status", "input": {}, "id": "call_1"},
         {"type": "tool_result", "name": "mcp__tunetrack__status", "ok": True, "id": "call_1"},
         {"type": "text", "text": "OK"},
-        {"type": "usage", "input_tokens": 84650, "output_tokens": 76, "cached_tokens": 4048, "cost_usd": 0.0},
+        {"type": "usage", "input_tokens": 84650, "output_tokens": 76, "cached_tokens": 4048, "cost_usd": 0.0,
+         "billing": "api"},
     ]
     assert n.ok is True and n.result == "OK"
 

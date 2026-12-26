@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-custom-across-metal",
+ "name": "Across Metal",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "custom",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "extreme"
+ ],
+ "description": "MODO DRUM kit 'Across Metal' (Extreme drums), GM mapping.",
+ "state": "modo-drum-custom-across-metal.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Custom\\Across Metal.mdrp",
+ "created": "2026-11-30 15:15",
+ "role": "drums"
+}

@@ -1,0 +1,19 @@
+{
+ "id": "modo-drum-custom-90s-rock",
+ "name": "90s Rock",
+ "plugin": "MODO DRUM",
+ "kind": "instrument",
+ "tags": [
+  "custom",
+  "drums",
+  "kit",
+  "acoustic",
+  "modo drum",
+  "extreme"
+ ],
+ "description": "MODO DRUM kit '90s Rock' (Extreme drums), GM mapping.",
+ "state": "modo-drum-custom-90s-rock.state",
+ "source": "C:\\Users\\Owner\\Documents\\IK Multimedia\\MODO DRUM\\PresetsGlobal\\Custom\\90s Rock.mdrp",
+ "created": "2026-11-30 15:15",
+ "role": "drums"
+}

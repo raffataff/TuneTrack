@@ -40,7 +40,9 @@ FORM_FIELDS = ("tempo", "tempo_changes", "time_sig", "key", "length", "loop", "p
 BRIEF_FIELDS = ("name",)
 MASTER_FIELDS = ("sample_rate", "tail", "eq_engine")
 TRACK_META = ("name", "kind", "role", "layer", "color", "input")
-TRACK_MIX = ("volume_db", "pan", "mute", "solo", "output", "sends", "fx")
+TRACK_MIX = ("volume_db", "pan", "mute", "solo", "solo_safe", "group", "output", "sends", "fx")
+# what a mix field reads as when a track does not carry it
+MIX_BLANK = {"volume_db": 0, "pan": 0, "mute": False, "solo": False, "solo_safe": False, "group": "none", "output": "master"}
 CLIP_META = ("name", "muted", "color", "lane")
 CATEGORIES = (roles.FORM, roles.BRIEF, roles.TRACKS, roles.SOUND, roles.MIX, roles.NOTES, roles.MASTER)
 _EPS = 1e-6
@@ -150,6 +152,8 @@ def _rename_ids(doc: dict, mapping: dict[str, str]) -> None:
         t["id"] = mapping.get(t["id"], t["id"])
         if t.get("output"):
             t["output"] = mapping.get(t["output"], t["output"])
+        if t.get("feed"):
+            t["feed"] = {**t["feed"], "track": mapping.get(t["feed"].get("track"), t["feed"].get("track"))}
         for s in t.get("sends", []):
             s["to"] = mapping.get(s["to"], s["to"])
         for f in t.get("fx", []):
@@ -157,7 +161,16 @@ def _rename_ids(doc: dict, mapping: dict[str, str]) -> None:
                 f["sidechain"] = mapping.get(f["sidechain"], f["sidechain"])
         for c in t.get("clips", []):
             c["id"] = mapping.get(c["id"], c["id"])
-    for f in (doc.get("master") or {}).get("fx", []):
+    chains = [(doc.get("master") or {}).get("fx", [])]
+    for sc in (doc.get("scenes") or {}).values():  # the stored mixes name tracks by id too
+        sc["tracks"] = {mapping.get(i, i): t for i, t in (sc.get("tracks") or {}).items()}
+        for t in sc["tracks"].values():
+            t["output"] = mapping.get(t.get("output"), t.get("output"))
+            for s in t.get("sends", []):
+                s["to"] = mapping.get(s["to"], s["to"])
+            chains.append(t.get("fx", []))
+        chains.append((sc.get("master") or {}).get("fx", []))
+    for f in (f for chain in chains for f in chain):
         if f.get("sidechain"):
             f["sidechain"] = mapping.get(f["sidechain"], f["sidechain"])
 
@@ -346,6 +359,7 @@ def merge(base: dict, src: dict, dst: dict, prefer: str | None = None, remap: st
     for k in MASTER_FIELDS:
         _set(out, k, m.three(k, roles.MASTER, base.get(k), src.get(k), dst.get(k)))
     out["master"] = m.three_dict("master", roles.MASTER, base.get("master"), src.get("master"), dst.get("master"))
+    _set(out, "scenes", m.three_dict("scene", roles.MIX, base.get("scenes"), src.get("scenes"), dst.get("scenes")) or None)
     out["markers"] = m.timeline("markers", roles.FORM, base.get("markers"), src.get("markers"), dst.get("markers"),
                                 lambda e: (e.get("at", 0), e.get("at", 0)))
     out["chord_track"] = m.timeline("chord track", roles.FORM, base.get("chord_track"), src.get("chord_track"),
@@ -399,6 +413,11 @@ def _tidy(doc: dict, notes: list[str], incoming: set[str], settled: set[str]) ->
                 n += 1
             notes.append(f"track '{base_name}' was added on both sides: the incoming one is now '{t['name']}'")
     ids = {t["id"] for t in tracks}
+    lost = [t for t in tracks if t.get("feed") and t["feed"].get("track") not in ids]
+    for t in lost:  # a piece of a split kit whose kit is gone
+        notes.append(f"track '{t['name']}' went with its drum kit")
+        tracks.remove(t)
+    ids -= {t["id"] for t in lost}
     for t in tracks:
         if t.get("output") and t["output"] != "master" and t["output"] not in ids:
             notes.append(f"{t['name']}: its output bus is gone, now routed to master")
@@ -439,6 +458,10 @@ def changes(base: dict, doc: dict) -> list[dict]:
     for k in dict.fromkeys([*bm, *dm]):
         if bm.get(k) != dm.get(k):
             add(roles.MASTER, f"master / {k}", "effects chain changed" if k == "fx" else f"{_brief(bm.get(k))} -> {_brief(dm.get(k))}")
+    bs, ds = base.get("scenes") or {}, doc.get("scenes") or {}
+    for k in sorted({*bs, *ds}):
+        if bs.get(k) != ds.get(k):
+            add(roles.MIX, f"scene {k}", "removed" if k not in ds else "stored" if k not in bs else "changed")
     for k, label, span in (("markers", "markers", lambda e: (e.get("at", 0), e.get("at", 0))),
                            ("chord_track", "chord track", lambda e: (e.get("at", 0), e.get("at", 0) + e.get("len", 0)))):
         b, d = base.get(k) or [], doc.get(k) or []
@@ -475,8 +498,7 @@ def changes(base: dict, doc: dict) -> list[dict]:
         for k in TRACK_MIX:
             if b.get(k) != t.get(k):
                 add(roles.MIX, name, f"{k} changed" if k in ("sends", "fx") else
-                    f"{k} {_brief(b.get(k) or (0 if k in ('volume_db', 'pan') else False if k in ('mute', 'solo') else 'master'))}"
-                    f" -> {_brief(t.get(k) or (0 if k in ('volume_db', 'pan') else False if k in ('mute', 'solo') else 'master'))}")
+                    f"{k} {_brief(b.get(k) or MIX_BLANK[k])} -> {_brief(t.get(k) or MIX_BLANK[k])}")
         if (b.get("automation") or {}) != (t.get("automation") or {}):
             add(roles.MIX, name, "automation changed")
         nb, nd = _abs_notes(b.get("clips", [])), _abs_notes(t.get("clips", []))
@@ -535,7 +557,15 @@ def _meta(d: Path, **update) -> dict:
     return meta
 
 
+def _whole(d: Path, meta: dict) -> None:
+    """A finished take whose files were cleaned keeps only its record: say so instead of a missing-file error."""
+    if not (d / "project.json").is_file():
+        raise ValueError(f"{meta['id']} was cleaned up after it was {meta.get('state')}: only its record is left "
+                         "(its work, if accepted, is in the session)")
+
+
 def _report(d: Path, meta: dict, trial: bool = True) -> dict:
+    _whole(d, meta)
     session = session_root(d)
     base, doc = _read_json(d / "base.json"), _read_json(d / "project.json")
     ch = changes(base, doc)
@@ -665,6 +695,8 @@ def take_audition(take: str | None = None, session: str | None = None) -> dict:
     """Render a take so it can be heard next to the session (take=None renders the session itself: the "A" of an
     A/B). Returns the audio file, its loudness and warnings, and the revision that was rendered."""
     d = _take_dir(take, session) if take else studio.session_path(session)
+    if take:
+        _whole(d, _meta(d))
     rep = api.preview(str(d))
     mix = rep.get("mix") or {}
     return {"take": _meta(d)["id"] if take else None, "file": rep["files"][0], "rev": _read_json(d / "project.json").get("rev"),
@@ -692,6 +724,7 @@ def take_submit(summary: str, take: str | None = None, session: str | None = Non
         raise ValueError("This take changes nothing yet. Did the edits go to another project? "
                          "(project_info shows which one your tools are editing.) If the task needed no change, "
                          "do not hand in an empty take: task_update(task, state=\"done\", result=why).")
+    _no_missing_tracks(d)
     synced = _catch_up(d, meta, session)
     if synced:
         rep = _report(d, _meta(d))
@@ -713,6 +746,15 @@ def take_submit(summary: str, take: str | None = None, session: str | None = Non
     if synced:
         out["synced"] = synced
     return out
+
+
+def _no_missing_tracks(d: Path) -> None:
+    """A take whose mix would drop a track (a bad built-in setting, a missing SFZ/patch) is not handed in or
+    accepted: the render only warns, and The Drive's lead melody went missing from an accepted take that way."""
+    bad = api.mix_problems(str(d))
+    if bad:
+        raise ValueError("TRACK MISSING FROM THE MIX, fix it first: " + "; ".join(bad[:4])
+                         + (f" (+{len(bad) - 4} more)" if len(bad) > 4 else ""))
 
 
 def _catch_up(d: Path, meta: dict, session: str | None) -> dict | None:
@@ -760,6 +802,7 @@ def take_accept(take: str, on_conflict: str = "fail", session: str | None = None
         raise ValueError(f"{meta['id']} is already {meta['state']}")
     base, doc = _read_json(d / "base.json"), _read_json(d / "project.json")
     ch = changes(base, doc)
+    _no_missing_tracks(d)
     if studio.me() == "producer":
         from . import signoff  # Co-Producer: the Producer's accept waits for the user (a clash is answered first)
         if signoff.co_producer(str(path)):
@@ -783,7 +826,10 @@ def take_accept(take: str, on_conflict: str = "fail", session: str | None = None
         p = Project.from_json(merged, path=path)
         p.rev = int(cur.get("rev", 0))
         p.save()
-    meta = _meta(d, state="accepted", accepted=round(time.time(), 3), merged_rev=p.rev, proposal=None)
+    # who decided: a Producer's accept the user confirmed (Co-Producer) is still the Producer's, heard in its run
+    by = "producer" if (meta.get("proposal") or {}).get("decision") == "accept" else studio.me()
+    meta = _meta(d, state="accepted", accepted=round(time.time(), 3), merged_rev=p.rev, proposal=None,
+                 accepted_by=by)
     with studio._Board(str(path)) as b:
         done = None
         if meta.get("task"):
@@ -797,6 +843,7 @@ def take_accept(take: str, on_conflict: str = "fail", session: str | None = None
         b.close_auditions(meta["id"], "accepted")
         sound = studio.new_parts_to_sound(b, _new_parts(base, doc), meta.get("seat"), meta["id"])
     _leave(d)
+    _auto_clean(path)
     out = {"accepted": True, "take": meta["id"], "rev": p.rev, "changes": len(ch)}
     if done:
         out["task_done"] = done
@@ -809,6 +856,18 @@ def take_accept(take: str, on_conflict: str = "fail", session: str | None = None
     if behind:  # what the seat heard and wrote in its summary was the older session, not this merge
         out["listen"] = (f"Merged onto rev {cur.get('rev')}, newer than the take's rev {meta.get('base_rev')}: its "
                          "summary and numbers predate that. listen() the session before passing it.")
+    return out
+
+
+def _users_word(meta: dict, handed_in) -> str:
+    """What the user said (and changed) when they signed off this hand-in, for the seat it goes back to: in The
+    Drive their notes reached only the Producer, and the seat was returned for reasons it never heard."""
+    s = meta.get("signed") or {}
+    if not handed_in or s.get("hand_in") != handed_in:
+        return ""
+    out = f" The user said: {s['note'].strip()}" if str(s.get("note") or "").strip() else ""
+    if s.get("changed"):
+        out += " The user changed: " + "; ".join(s["changed"][:6])
     return out
 
 
@@ -828,6 +887,7 @@ def take_reject(take: str, reason: str, session: str | None = None) -> dict:
         held = signoff.hold(d, meta, "return", reason=reason)
         if held:
             return held
+    handed_in = meta.get("submitted")  # the hand-in being returned (a sign-off note is tied to it)
     # the reason stays on the take: a person in the seat reads it on their task and on the Desk, not in a log
     meta = _meta(d, state="open", returned=round(time.time(), 3), returns=int(meta.get("returns", 0)) + 1,
                  reason=str(reason).strip(), proposal=None)
@@ -838,7 +898,8 @@ def take_reject(take: str, reason: str, session: str | None = None) -> dict:
                 t.update(state="queued", updated=meta["returned"])
                 b.emit("task", id=t["id"], seat=t["seat"], state="queued", title=t["title"], by=studio.me(), take=meta["id"])
         if meta.get("seat") in roles.ROLES:
-            b.message(studio.me(), meta["seat"], f"Take {meta['id']} came back: {str(reason).strip()}", meta.get("task"))
+            b.message(studio.me(), meta["seat"], f"Take {meta['id']} came back: {str(reason).strip()}"
+                      + _users_word(meta, handed_in), meta.get("task"))
         b.emit("take", id=meta["id"], state="returned", seat=meta.get("seat"), task=meta.get("task"),
                reason=str(reason).strip()[:studio.EVENT_TEXT], by=studio.me())
         b.close_auditions(meta["id"], "returned", str(reason).strip()[:300])
@@ -869,38 +930,57 @@ def take_discard(take: str, session: str | None = None) -> dict:
         if t and t["state"] in studio.OPEN:  # the work is gone but the task is not: whoever discards decides
             out["task"] = (f"{t['id']} is still {t['state']}: task_update(\"{t['id']}\", state=\"cancelled\") if the "
                            f"work is not wanted, or state=\"queued\" to have it done again in a new take.")
+    _auto_clean(session_root(d))
     return out
 
 
-def take_cleanup(older_than_days: float = 0.0, dry_run: bool = True, session: str | None = None) -> dict:
-    """Delete the folders of takes that are over: accepted (their work is in the session) and closed ones (returned
-    for good, discarded, put away empty). Open and handed-in takes are never touched. older_than_days: keep the
-    ones that ended more recently than this. dry_run (the default) only lists what would go. The board's log still
-    says what happened to each take; what is deleted is its copy of the project and its renders."""
-    if studio.me() != roles.YOU:
-        raise PermissionError("Takes are deleted by the user")
-    path = studio.session_path(session)
+AUTO_CLEAN_DAYS = 1.0  # a take that ended this long ago is cleaned when the next take is accepted or discarded
+
+
+def _clean(path: Path, older_than_days: float, dry_run: bool, by: str) -> dict:
     before = time.time() - 86400 * max(0.0, float(older_than_days))
     gone, kept = [], 0
     for meta in studio.take_index(path):
         d = path / "takes" / str(meta.get("id"))
-        if meta.get("state") not in ("accepted", "rejected") or not (d / "take.json").is_file():
+        rest = [e for e in d.iterdir() if e.name != "take.json"] if d.is_dir() else []
+        if meta.get("state") not in ("accepted", "rejected") or not rest:  # live, or cleaned already
             kept += 1
             continue
         ended = float(meta.get("accepted") or meta.get("closed") or (d / "take.json").stat().st_mtime)
         if ended > before:
             kept += 1
             continue
-        size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+        size = sum(f.stat().st_size for e in rest for f in ([e] if e.is_file() else e.rglob("*")) if f.is_file())
         if not dry_run:
-            shutil.rmtree(d)
+            for e in rest:
+                shutil.rmtree(e, ignore_errors=True) if e.is_dir() else e.unlink(missing_ok=True)
         gone.append({"take": meta["id"], "seat": meta.get("seat"), "state": meta["state"], "name": meta.get("name"),
                      "mb": round(size / 1e6, 2)})
     out = {"deleted" if not dry_run else "would_delete": gone, "kept": kept,
            "mb": round(sum(g["mb"] for g in gone), 2)}
     if not dry_run and gone:
-        studio.log("take", str(path), state="cleaned", ids=[g["take"] for g in gone], by=studio.me())
+        studio.log("take", str(path), state="cleaned", ids=[g["take"] for g in gone], by=by)
     return out
+
+
+def _auto_clean(path: Path) -> None:
+    """Housekeeping after a take ends: clean the session's takes that ended over AUTO_CLEAN_DAYS ago. Never fails
+    the accept or discard that triggered it."""
+    try:
+        _clean(Path(path), AUTO_CLEAN_DAYS, False, "auto")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def take_cleanup(older_than_days: float = 0.0, dry_run: bool = True, session: str | None = None) -> dict:
+    """Clean takes that are over: accepted (their work is in the session) and closed ones (returned for good,
+    discarded, put away empty). Their copy of the project and their renders are deleted; take.json, the record the
+    crew review and the final listen read (who, why it came back, the revision it went into), stays. Open and
+    handed-in takes are never touched. older_than_days: keep the ones that ended more recently than this. dry_run
+    (the default) only lists what would go. Takes ending also cleans those over AUTO_CLEAN_DAYS old on its own."""
+    if studio.me() != roles.YOU:
+        raise PermissionError("Takes are deleted by the user")
+    return _clean(studio.session_path(session), older_than_days, dry_run, studio.me())
 
 
 def take_sync(take: str | None = None, on_conflict: str = "fail", session: str | None = None) -> dict:
