@@ -18,16 +18,16 @@ import math
 import re
 from pathlib import Path
 
-from . import harmony, roles, studio, synths, takes
+from . import harmony, inserts, mixdesk, roles, studio, synths, takes
 from . import picture as pic
 from .model import Project
 
 # How each seat reads the work.
 VIEW = {"producer": "plan", "spotting": "picture", "composer": "notes", "arranger": "notes", "rhythm": "notes",
         "tracking": "notes", "sound": "sound", "mix": "mix", "review": "report"}
-MIX_FIELDS = ("volume_db", "pan", "mute", "solo", "output", "sends", "fx", "automation")
-_MIX_DEFAULT = {"volume_db": 0.0, "pan": 0.0, "mute": False, "solo": False, "output": "master", "sends": [],
-                "fx": [], "automation": {}}
+MIX_FIELDS = ("volume_db", "pan", "mute", "solo", "solo_safe", "group", "output", "sends", "fx", "automation")
+_MIX_DEFAULT = {"volume_db": 0.0, "pan": 0.0, "mute": False, "solo": False, "solo_safe": False, "group": None,
+                "output": "master", "sends": [], "fx": [], "automation": {}}
 MAX_NOTES = 6000  # a bench is a glance, not an export: past this the oldest tracks keep their notes, the rest say so
 LIVE = ("open", "submitted")
 
@@ -77,7 +77,13 @@ _RANGE = {
     "mode": (0.0, 1.0, 1.0, "", False), "bits": (1.0, 16.0, 1.0, "bits", False),
 }
 _RANGE_FX = {("chorus", "rate"): (0.05, 10.0, 0.01, "Hz", True), ("bitcrush", "rate"): (1000.0, 48000.0, 1.0, "Hz", True),
-             ("filter", "mode"): (0.0, 1.0, 1.0, "LP/HP", False)}
+             ("filter", "mode"): (0.0, 1.0, 1.0, "LP/HP", False),
+             ("input", "trim"): _DB, ("input", "phase"): (0.0, 1.0, 1.0, "+/-", False), ("input", "hpf"): (20.0, 1000.0, 1.0, "Hz", True),
+             ("input", "lpf"): (1000.0, 20000.0, 1.0, "Hz", True),
+             ("gate", "threshold"): (-90.0, 0.0, 0.1, "dB", False), ("gate", "range"): (0.0, 90.0, 1.0, "dB", False),
+             ("gate", "hold"): (0.0, 1.0, 0.005, "s", False),
+             ("limiter", "gain"): (0.0, 24.0, 0.1, "dB", False), ("limiter", "ceiling"): (-24.0, 0.0, 0.1, "dB", False),
+             ("limiter", "release"): (0.005, 1.0, 0.005, "s", True), **inserts.KNOBS}
 
 
 def _settings(name: str, params: dict) -> list[dict]:
@@ -97,7 +103,7 @@ def _settings(name: str, params: dict) -> list[dict]:
     return out
 
 
-def _fx(f: dict) -> dict:
+def _fx(f: dict, names: dict[str, str] | None = None) -> dict:
     out = {"label": f"{f['name']} · {f['patch']}" if f.get("patch") else f["name"],
            "type": f.get("type"), "name": f.get("name"),
            # what plugin_params takes for this effect (a patch loads with its saved state)
@@ -109,6 +115,10 @@ def _fx(f: dict) -> dict:
         out["bypass"] = True
     if f.get("automation"):
         out["auto"] = sorted(f["automation"])
+    if f.get("sidechain"):  # the track that keys it
+        out["key"], out["key_id"] = (names or {}).get(f["sidechain"], "?"), f["sidechain"]
+    if f.get("engine"):
+        out["engine"] = f["engine"]
     return out
 
 
@@ -116,10 +126,11 @@ def _mix(t: dict, names: dict[str, str]) -> dict:
     # names to read, ids to edit with: two tracks may share a name, and the console routes and sends by id
     return {"volume_db": float(t.get("volume_db", 0.0)), "pan": float(t.get("pan", 0.0)),
             "mute": bool(t.get("mute")), "solo": bool(t.get("solo")),
+            "solo_safe": bool(t.get("solo_safe")), "group": t.get("group") or None,
             "output": names.get(t.get("output") or "master", "master"), "output_id": t.get("output") or "master",
-            "sends": [{"to": names.get(s.get("to"), "?"), "id": s.get("to"), "db": s.get("db", 0.0)}
-                      for s in t.get("sends") or []],
-            "fx": [_fx(f) for f in t.get("fx") or []], "automation": sorted(t.get("automation") or {})}
+            "sends": [{"to": names.get(s.get("to"), "?"), "id": s.get("to"), "db": s.get("db", 0.0),
+                       **({"pre": True} if s.get("pre") else {})} for s in t.get("sends") or []],
+            "fx": [_fx(f, names) for f in t.get("fx") or []], "automation": sorted(t.get("automation") or {})}
 
 
 def _form(doc: dict, d: Path) -> dict:
@@ -283,8 +294,10 @@ def seat_bench(seat: str, take: str | None = None, have: str | None = None, sess
                       "returns": int(meta.get("returns") or 0) if meta else 0, "rev": doc.get("rev")},
            "takes": [t["id"] for t in mine], "form": _form(doc, d), "tracks": tracks,
            "master": {**{k: (doc.get("master") or {}).get(k) for k in ("volume_db", "target_lufs", "ceiling_db")},
-                      "fx": [_fx(f) for f in (doc.get("master") or {}).get("fx") or []]},
+                      "fx": [_fx(f, names) for f in (doc.get("master") or {}).get("fx") or []]},
            "render": render}
+    if view == "mix":
+        out["scenes"] = mixdesk.scene_list(doc)
     if view == "picture":
         out["picture"] = _picture(doc, d, base)
     if base is not None:

@@ -103,7 +103,7 @@ const Automation = (() => {
   }
   function hitTest(e) {
     if (!S.doc) return null;
-    const r = lanes.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, lay = laneLayout();
+    const [x, y] = lanesAt(e), lay = laneLayout();
     const i = lay.findIndex((q) => q.a && y >= q.y + q.h && y < q.y + q.h + q.a);
     if (i < 0) return null;
     const t = S.doc.tracks[i], k = Math.floor((y - lay[i].y - lay[i].h) / LANE_H), ls = lanesOf(t);
@@ -156,7 +156,7 @@ const Automation = (() => {
   }
   window.addEventListener("mousemove", (e) => {
     if (!drag) return;
-    const r = lanes.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, d = drag;
+    const [x, y] = lanesAt(e), d = drag;
     const fine = e.shiftKey ? 0.1 : 1, [lo, hi] = d.rng;
     if (!d.moved && Math.hypot(x - d.ox, y - d.oy) > 2) d.moved = true;
     // moved by the pointer's step, scaled down with Shift, so pressing Shift mid-drag does not jump

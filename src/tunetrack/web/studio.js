@@ -239,24 +239,23 @@ function openBrief() {
     ${agent ? "" : `<p class="hint warn">${prod && prod.occupant ? "The Producer seat is not an agent, so this brief waits there as a task for whoever sits in it." : "Nobody is in the Producer seat. The brief will wait there until you seat an agent (SEAT on the Producer unit)."}</p>`}
     <textarea id="brText" rows="6" placeholder="A calm menu loop, a theme tune, a full song, or a 4-minute symphonic piece: say what it is for, mood, length…"></textarea>
     <div class="formgrid" style="margin-top:10px"><span>Form</span>${formSeg("brForm", curForm)}<span>Length</span><input id="brLen" value="${esc(curLen)}" placeholder="e.g. 90 s, 2:30, about 4 minutes · blank: the Producer decides"></div>
-    <div class="formgrid" style="margin-top:10px"><span>Style</span><select id="brStyle" title="A genre style sheet: each seat gets that genre's craft in its brief. Left on auto, the project's genre picks one, or the Producer does."><option value="">auto</option></select><span>At once</span><input id="brPar" type="number" min="1" max="6" value="3" title="Agents working at the same time">
+    <div class="formgrid" style="margin-top:10px"><span>Style</span>${StylePick.html("brStyle")}<span>At once</span><input id="brPar" type="number" min="1" max="6" value="3" title="Agents working at the same time">
       <span>Run limit</span><input id="brMax" type="number" min="1" max="500" value="${(ST.crew && ST.crew.max_runs) || 100}" title="Agent runs before the crew stops and asks you"></div>
     <div class="row"><button class="ghost" id="brPick" title="Propose a model per seat from how each did in earlier sessions; nothing changes until you apply it">Pick a crew from history…</button><span class="spacer"></span><button class="ghost" id="brCancel">Cancel</button><button class="key go" id="brGo">START THE SESSION</button></div>`);
   $("#brText").focus();
   document.querySelectorAll("#brForm button").forEach((b) => b.onclick = () => { formV = b.dataset.v; document.querySelectorAll("#brForm button").forEach((x) => x.classList.toggle("on", x === b)); });
-  const cur = (S.doc && S.doc.brief && S.doc.brief.style) || "";
-  api("style_list", {}, null).then((list) => {
-    $("#brStyle").innerHTML = `<option value="">auto</option>` + list.map((s) => `<option value="${esc(s.name)}" title="${esc(s.about)}"${s.name === cur ? " selected" : ""}>${esc(s.title)}</option>`).join("");
-  }).catch(() => { /* auto only */ });
+  const had = (S.doc && S.doc.brief) || {};
+  const guide = StylePick.wire($("#brStyle"), { genre: () => String(had.genre || ""), style: had.style, style2: had.style2,
+    empty: "The project has no genre yet: the Producer sets one from your words, and it picks the guide." });
   $("#brCancel").onclick = closeModal;
   $("#brPick").onclick = openCrewPick;
   $("#brGo").onclick = async () => {
     const brief = $("#brText").value.trim(); if (!brief) { toast("Say what you want made"); return; }
-    const style = $("#brStyle").value, len = $("#brLen").value.trim();
+    const len = $("#brLen").value.trim();
     closeModal();
     // only what changed goes to the brief; "" clears a form or length set before
     const set = {};
-    if (style !== cur) set.style = style || "none";
+    for (const k in guide.pick) if (guide.pick[k] !== (had[k] || "auto")) set[k] = guide.pick[k];
     if (formV !== curForm) set.form = formV;
     if (len !== curLen) set.length = len;
     if (Object.keys(set).length && S.doc) await api("project_set", { brief: set }, null).catch((e) => toast(e.message));
@@ -267,7 +266,7 @@ $("#needsBtn").onclick = () => { if (window.TTNeeds) TTNeeds.open(); };
 function setRoom(room) {
   document.body.dataset.room = room; store.set("room", room);
   document.querySelectorAll("#rooms button").forEach((b) => b.classList.toggle("active", b.dataset.room === room));
-  if (room === "desk") renderAll(); else if (room === "studio") render();
+  if (room === "desk") renderAll(); else if (room === "studio") { if (window.Gear?.state().open) Gear.close(); render(); window.ScreenFX?.wake(); }
   if (room === "mix") TTMix.show();
   if (room === "cables") window.TTCables?.show(); else window.TTCables?.hide();
 }
@@ -385,10 +384,16 @@ function buildUnits() {
     const u = h(`<article class="unit" data-seat="${s.seat}">
       <div class="face">
         <div class="ear"><i class="screw" style="--r:${(s.seat.length * 37) % 180}deg"></i><i class="screw" style="--r:${(s.seat.length * 71) % 180}deg"></i></div>
-        <div class="ident" title="Double-click to fold or unfold"><div class="name">${esc(s.title)}</div><div class="room">${esc(s.room)}${s.optional ? " · optional" : ""}</div><button class="mini mmFold" data-k="fold"></button></div>
+        <div class="ident" title="Double-click to fold or unfold"><div class="name">${esc(s.title)}</div><div class="room">${esc(s.room)}${s.optional ? `<i class="opt" title="Optional: the crew works without it">OPT</i>` : ""}</div><button class="mini mmFold" data-k="fold"></button></div>
         <div class="lampcol"><i class="lamp"></i><span class="state"></span></div>
-        <div class="vfd screen" title="Open this seat"><div class="l1"><span class="occ"></span><span class="why"></span><span class="clk dimv"></span></div><div class="l2"></div><div class="l3"></div></div>
-        <div class="meter" title="Activity: tool calls in the last half minute">${"<i></i>".repeat(12)}</div>
+        <div class="glass">
+          <div class="dsel" role="group" aria-label="${esc(s.title)} display"><span class="dsL">DISPLAY</span>
+            <div class="dsK"><button class="cap2" data-disp="-1" aria-label="Previous display">◀</button><button class="cap2" data-disp="1" aria-label="Next display">▶</button></div>
+            <div class="dled">${"<i></i>".repeat(window.ScreenFX ? ScreenFX.count(s.seat) : 1)}</div></div>
+          <div class="vfd screen" title="Open this seat"><div class="l1"><span class="occ"></span><span class="why"></span><span class="clk dimv"></span></div><div class="l2"></div><div class="l3"></div></div>
+          <div class="meter" title="Activity: tool calls in the last half minute">${"<i></i>".repeat(12)}</div>
+          <div class="io" title="Lights as work and messages leave this seat and arrive at it"><i data-io="out"></i><span>OUT</span><i data-io="in"></i><span>IN</span></div>
+        </div>
         <div class="knob" data-k="effort" tabindex="0" role="slider" aria-label="Effort"><div class="cap"><i></i></div><span class="kv"></span><span class="kl">EFFORT</span></div>
         <div class="keys"><button class="key" data-k="seat" title="Choose who sits here"><i class="led"></i>SEAT</button><button class="key toggle" data-k="hold" title="Hold this seat: stop its agent and start nothing new until released"><i class="led"></i>HOLD</button><button class="key toggle sign" data-k="sign"><i class="led"></i>SIGN OFF</button><button class="key toggle" data-k="open" title="Open this seat's workstation"><i class="led"></i>OPEN</button></div>
         <div class="ear"><i class="screw" style="--r:${(s.seat.length * 53) % 180}deg"></i><i class="screw" style="--r:${(s.seat.length * 19) % 180}deg"></i></div>
@@ -403,6 +408,10 @@ function buildUnits() {
     // the bench slides out of the unit (rack.css): scroll it into view once it has opened
     const toggle = () => { ST.open = ST.open === s.seat ? null : s.seat; store.set("open", ST.open || ""); renderUnits(); if (ST.open) setTimeout(() => u.scrollIntoView({ block: "nearest", behavior: "smooth" }), 440); };
     q('[data-k="open"]').onclick = toggle; q(".screen").onclick = toggle;
+    // DISPLAY ◀ ▶: step this seat's screen through its displays (screenfx.js); the choice is kept with the layout
+    const step = (d) => { L.disp = { ...L.disp, [s.seat]: ScreenFX.show(s.seat, (L.disp[s.seat] || 0) + d, d) }; markDisplay(u, s.seat); saveLayout(); };
+    u.querySelectorAll("[data-disp]").forEach((b) => b.onclick = () => step(+b.dataset.disp));
+    q(".dsel").onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); step(d); } };
     u.querySelectorAll(".tabsB button").forEach((b) => b.onclick = () => { ST.tab[s.seat] = b.dataset.tab; delete ST.benchSig[s.seat]; renderUnits(); });
     q(".benchBody").addEventListener("focusout", () => setTimeout(() => { if (!focusedIn(u)) renderBench(s.seat); }, 0));
     q(".purpose").textContent = s.purpose; q(".purpose").title = s.purpose;
@@ -411,12 +420,19 @@ function buildUnits() {
     box.appendChild(u); ST.units[s.seat] = u; window.ScreenFX?.attach(s.seat, q(".screen"));
   }
 }
+// the faces close up when the rack itself is narrow (rack.css), however the window is shared out
+new ResizeObserver(([e]) => { const w = e.contentRect.width; if (!w) return; $("#units").classList.toggle("rkM", w < 940); $("#units").classList.toggle("rkS", w < 700); window.ScreenFX?.wake(); }).observe($("#units"));
+function markDisplay(u, seat) {
+  const at = L.disp[seat] || 0, name = window.ScreenFX ? ScreenFX.name(seat, at) : "";
+  u.querySelectorAll(".dled i").forEach((el, i) => el.classList.toggle("on", i === at));
+  u.querySelector(".dsel").title = `Display ${at + 1}: ${name}. Step through what this screen shows.`;
+}
 function renderUnits() {
   if (!ST.board) { $("#units").innerHTML = `<div class="empty">Open or create a project to seat a crew.</div>`; ST.units = {}; window.TTLinks?.draw(null); return; }
   if (!ST.units[ST.board.seats[0].seat] || !ST.units[ST.board.seats[0].seat].isConnected) buildUnits();
   for (const s of ST.board.seats) {
     const u = ST.units[s.seat], q = (sel) => u.querySelector(sel), [state, lamp, label] = seatState(s), t = taskOf(s.task), a = seatAct(s.seat);
-    u.dataset.state = state; window.ScreenFX?.state(s.seat, state === "working"); u.classList.toggle("vacant", !s.occupant); u.classList.toggle("open", ST.open === s.seat);
+    u.dataset.state = state; window.ScreenFX?.state(s.seat, state === "working" ? "work" : s.occupant ? "idle" : "off"); window.ScreenFX?.show(s.seat, L.disp[s.seat] || 0); markDisplay(u, s.seat); u.classList.toggle("vacant", !s.occupant); u.classList.toggle("open", ST.open === s.seat);
     // the dial says the state in a word or two; whatever more the label says goes on the screen's top line
     const word = dialWord(state, label), st = q(".state");
     q(".lamp").className = "lamp " + lamp; q(".lampcol").setAttribute("aria-label", label); q(".lampcol").title = label;
@@ -496,13 +512,14 @@ setInterval(tickUnits, 1000);
 // ---- movable modules
 // The owner's rack layout (unit order, folds, the side column), kept in the library's ui_prefs as "studio_layout",
 // so every browser and the desktop app share it.
-const LAYOUT0 = { order: [], fold: [], hideEmpty: false, side: "right", sideW: null, bays: ["needs", "monitor"], bayH: null };
+const LAYOUT0 = { order: [], fold: [], hideEmpty: false, side: "right", sideW: null, bays: ["needs", "monitor"], bayH: null, disp: {} };
 let L = { ...LAYOUT0 }, layoutTimer = null;
 const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 function setLayout(v) {
   const o = v && typeof v === "object" ? v : {}, arr = (x) => Array.isArray(x) ? x.filter((s) => typeof s === "string") : [];
   L = { ...LAYOUT0, order: arr(o.order), fold: arr(o.fold), hideEmpty: !!o.hideEmpty, side: o.side === "left" ? "left" : "right",
-    sideW: +o.sideW ? clampN(+o.sideW, 280, 640) : null, bays: o.bays && o.bays[0] === "monitor" ? ["monitor", "needs"] : ["needs", "monitor"], bayH: +o.bayH > 0 ? +o.bayH : null };
+    sideW: +o.sideW ? clampN(+o.sideW, 280, 640) : null, bays: o.bays && o.bays[0] === "monitor" ? ["monitor", "needs"] : ["needs", "monitor"], bayH: +o.bayH > 0 ? +o.bayH : null,
+    disp: Object.fromEntries(Object.entries(o.disp && typeof o.disp === "object" ? o.disp : {}).filter(([k, v]) => SHORT[k] && Number.isInteger(v) && v > 0 && v < 9)) };  // seat -> which display its screen shows
 }
 function saveLayout() {
   clearTimeout(layoutTimer);
@@ -791,7 +808,7 @@ function workConsole(box, d, B, s) {
 function workSounds(box, d) {
   const midi = d.tracks.map((t, i) => [t, i]).filter(([t]) => t.kind === "midi");
   box.innerHTML = midi.length ? `<div class="stack">${midi.map(([t, i]) => {
-    const can = t.instrument && /^(synth|patch|vst3):/.test(t.instrument);
+    const can = t.instrument && /^(synth|kit|drum|patch|vst3):/.test(t.instrument);
     return `<div class="slotB ${t.new || (t.was && "instrument" in t.was) ? "moved" : ""}" style="--c:${trackColor(t, i)}"><div class="nm">${esc(t.name)}<span>${esc(t.role || "")}</span></div>
       <span class="vfd small">${esc(t.instrument || "no instrument")}</span>${t.was && "instrument" in t.was ? `<span class="wasI">was ${esc(t.was.instrument)}</span>` : t.new ? `<span class="wasI">new track</span>` : ""}
       <span class="spacer"></span><span class="meta">${(t.clips || []).length ? "" : "no part written yet"}</span>${can ? `<button class="key" data-aud="${esc(t.instrument)}" title="Play a short phrase on this instrument">AUDITION</button>` : ""}</div>`;
@@ -1229,6 +1246,13 @@ function rewriteTask(id, then) {
     try { await api("task_update", args); then(); } catch (e) { toast(e.message); }
   };
 }
+// A floor option that needs something first (who sits there, the task rewritten) gets it, then sends the answer.
+function optionDo(a, o, note, send) {
+  const seats = a.seats && a.seats.length ? a.seats : [(taskOf(a.task) || {}).seat].filter(Boolean);
+  if (o.do === "seat" && seats.length) openSeatPicker(seats[0], { seats, done: (who) => send(o.id, note || `Now in the seat: ${who}.`) });
+  else if (o.do === "edit" && a.task) rewriteTask(a.task, () => send(o.id, note || "The task was rewritten."));
+  else send(o.id, note || undefined);
+}
 // One item as a ticket with the answers that fit it (the Needs You sheet shows these for questions and blockers).
 function ticketEl(a) {
   const takes = ticketTakes(a);
@@ -1253,11 +1277,8 @@ function ticketEl(a) {
     catch (e) { err.textContent = e.message; err.classList.remove("hidden"); refresh(true); }
   };
   el.querySelectorAll("[data-opt]").forEach((b) => b.onclick = () => {
-    const act = b.dataset.do, seats = a.seats && a.seats.length ? a.seats : [(taskOf(a.task) || {}).seat].filter(Boolean);
-    if (act === "seat" && seats.length) openSeatPicker(seats[0], { seats, done: (who) => resolve(b.dataset.opt, text.value.trim() || `Now in the seat: ${who}.`) });
-    else if (act === "edit" && a.task) rewriteTask(a.task, () => resolve(b.dataset.opt, text.value.trim() || "The task was rewritten."));
-    else if (act === "cancel" && !confirm(`Cancel ${a.task}?`)) return;
-    else resolve(b.dataset.opt);
+    if (b.dataset.do === "cancel" && !confirm(`Cancel ${a.task}?`)) return;
+    optionDo(a, { id: b.dataset.opt, do: b.dataset.do }, text.value.trim(), resolve);
   });
   el.querySelectorAll("[data-say]").forEach((b) => b.onclick = () => resolve(null, text.value.trim() || b.dataset.say));
   el.querySelectorAll("[data-reply]").forEach((b) => b.onclick = () => {
@@ -1282,20 +1303,8 @@ function ticketEl(a) {
   wireAb(el);
   return el;
 }
-// The bay in the Studio room: one row per item, headed with what it needs from you. A row opens the Needs You
-// sheet (needs.js) on it, where it is answered.
-function renderNeeds() {
-  const box = $("#needsList"), items = ST.board ? ST.board.needs_you.slice().sort((x, y) => x.created - y.created) : [];
-  const sig = JSON.stringify(items.map((a) => [a.id, a.title, a.stage || a.kind]));
-  if (box.dataset.sig === sig) return;
-  box.dataset.sig = sig;
-  const N = window.TTNeeds;
-  box.innerHTML = items.length ? items.map((a) => { const k = N ? N.kindOf(a) : "answer"; return `<button class="nyLine k-${k}" data-id="${esc(a.id)}" title="Open it on the Needs You sheet">
-      <span class="nyVerb k-${k}">${N ? N.VERB[k] : "ANSWER"}</span><b>${esc(a.title)}</b>
-      <span class="nyFrom">${esc(a.from === "you" ? (a.kind === "blocker" ? "Floor" : "Studio") : title(a.from))} · ${esc(a.id)}</span></button>`; }).join("")
-    : `<div class="empty nyClear"><i class="lamp green"></i><span>ALL CLEAR</span><small>Nothing is waiting on you.</small></div>`;
-  box.querySelectorAll(".nyLine").forEach((b) => b.onclick = () => N && N.open(b.dataset.id));
-}
+// The bay in the Studio room: a card per item with its key answers on it (needs.js, loaded after this file).
+function renderNeeds() { if (window.TTNeeds) TTNeeds.bay($("#needsList")); }
 
 // ---------------------------------------------------------------- monitor / talkback
 // Talk is a card in the speaker's colour: a header (who → whom, time) over the words. Everything else (runs,
@@ -1318,7 +1327,7 @@ function monitorHtml(lines) {
 function renderMonitor() {
   const box = $("#tbLog"), stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const lines = ST.talkOnly ? ST.feed.filter((l) => l.cls.startsWith("say")) : ST.feed;
-  const sig = lines.length + ":" + ST.talkOnly + ":" + (lines.length ? lines[lines.length - 1].at : 0);
+  const sig = !!ST.board + ":" + lines.length + ":" + ST.talkOnly + ":" + (lines.length ? lines[lines.length - 1].at : 0);
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
     box.innerHTML = lines.length ? `<div class="log tbFeed">${monitorHtml(lines.slice(-250))}</div>` : `<div class="log"><div>${ST.board ? "The room is quiet. Brief the Producer, or talk to a seat below." : "No session open."}</div></div>`;
@@ -1452,7 +1461,7 @@ window.Studio = {
     ST.board = board; ST.crew = crew;
     const project = board ? board.session : null;
     if (project !== ST.project) {
-      ST.project = project; ST.units = {}; $("#units").innerHTML = ""; $("#needsList").innerHTML = ""; delete $("#needsList").dataset.sig; AB.cache = {}; hush();
+      ST.project = project; ST.units = {}; $("#units").innerHTML = ""; $("#needsList").innerHTML = ""; AB.cache = {}; hush();
       window.TTLinks?.reset(); window.TTAlerts?.reset();
       const open = store.get("open", ""); ST.open = board && board.seats.some((s) => s.seat === open) ? open : null;
       connect(); usageRefresh();
@@ -1462,7 +1471,7 @@ window.Studio = {
   render, hush, listen, room: setRoom, board: () => ST.board,
 };
 // what the Needs You sheet (needs.js, loaded next) draws with
-window.TTStudio = { ST, AB, h, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl,
+window.TTStudio = { ST, AB, h, title, seatOf, taskOf, focusedIn, abKeys, wireAb, hush, audition, workRoll, workPicture, ticketEl, ticketTakes, optionDo, REPLIES, LISTEN,
   refresh, call };
 setRoom(ROOMS.includes(store.get("room", "studio")) ? store.get("room", "studio") : "studio");
 if (S.path || S.doc) loadState();  // app.js loaded the state before this file defined Studio

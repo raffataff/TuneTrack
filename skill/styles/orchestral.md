@@ -1,6 +1,7 @@
 ---
 title: Orchestral
-match: orchestral, orchestra, symphonic, symphony, fantasy, adventure, film score, cinematic, classical, string quartet, chamber
+match: orchestral, orchestra, symphonic, symphony, film score, classical, string quartet, chamber
+loose: cinematic, fantasy, adventure, strings
 about: A real orchestra writing as if a composer had scored it: sections in their registers, phrases that breathe.
 ---
 

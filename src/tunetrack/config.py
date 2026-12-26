@@ -12,7 +12,6 @@ PATCH_DIR = HOME / "patches"
 INSTRUMENT_DIR = HOME / "instruments"
 REGISTRY_FILE = HOME / "plugins.json"
 CONFIG_FILE = HOME / "config.json"
-PROJECTS_DIR = Path(os.environ.get("TUNETRACK_PROJECTS", ROOT / "projects"))
 
 ENGINE_VERSION = "2"  # bump to invalidate every render cache
 
@@ -33,6 +32,20 @@ def load_config() -> dict:
     if CONFIG_FILE.exists():
         cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
     return cfg
+
+
+def projects_dir() -> Path:
+    """Where songs are kept: TUNETRACK_PROJECTS, else "projects_dir" in config.json, else projects/ beside the program."""
+    if os.environ.get("TUNETRACK_PROJECTS"):
+        return Path(os.environ["TUNETRACK_PROJECTS"])
+    try:
+        own = load_config().get("projects_dir")
+    except (OSError, ValueError):  # a broken config.json: project_new reads it again and says so, so no song lands here
+        own = None
+    return ROOT / Path(own).expanduser() if own and isinstance(own, str) else ROOT / "projects"
+
+
+PROJECTS_DIR = projects_dir()
 
 
 def save_config(cfg: dict) -> None:

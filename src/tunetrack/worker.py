@@ -307,6 +307,7 @@ def _run_dd(specs: list[dict], audio: np.ndarray | None, sr: int, bpm: float, du
             p.compile()
             if midi:
                 _load_midi_faust(p, midi)
+                _bend_faust(p, midi, sr, duration)
         elif dev["type"] == "faust":
             p = eng.make_faust_processor(name)
             p.set_dsp_string(dev["dsp_sc"] if sc and dev.get("dsp_sc") else dev["dsp"])
@@ -365,6 +366,19 @@ def _load_midi_faust(p, midi: str) -> None:
         notes, _ = _midi_events(midi)
         for on, off, key, vel in notes:
             p.add_midi_note(key, vel, on, max(0.001, off - on))
+
+
+def _bend_faust(p, midi: str, sr: int, duration: float) -> None:
+    """The pitch wheel on a built-in synth: DawDreamer drops it, so it goes to the synth's bend control."""
+    bends: list = []
+    _midi_events(midi, bends)
+    name = next((d["name"] for d in p.get_parameters_description() if d["name"].endswith("/bend")), None)
+    if not bends or name is None:
+        return
+    lane = np.zeros(int(round(duration * sr)) + 1, dtype=np.float32)
+    for t, v in bends:
+        lane[int(t * sr):] = v / (8191.0 if v > 0 else 8192.0)
+    p.set_automation(name, lane)
 
 
 def cmd_render(spec_path: str) -> None:

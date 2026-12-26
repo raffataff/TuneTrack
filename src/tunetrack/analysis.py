@@ -26,15 +26,21 @@ def lufs(audio: np.ndarray, sr: int) -> float:
     return float(val) if np.isfinite(val) else -200.0
 
 
-def true_peak(audio: np.ndarray) -> float:
+def true_peak_env(audio: np.ndarray) -> np.ndarray:
+    """Per sample, the highest level any channel reaches from it to the next one, 4x oversampled."""
     from scipy.signal import resample_poly
-    peak = 0.0
+    n, step, pad = audio.shape[1], 48000 * 30, 64  # in chunks to bound memory; their cut edges ring, so are dropped
+    env = np.zeros(n, dtype=np.float32)
     for ch in audio:
-        # oversample in chunks to bound memory
-        for i in range(0, len(ch), 48000 * 30):
-            seg = ch[max(0, i - 64): i + 48000 * 30]
-            peak = max(peak, float(np.abs(resample_poly(seg, 4, 1)).max(initial=0)))
-    return peak
+        for i in range(0, n, step):
+            a, end = max(0, i - pad), min(n, i + step)
+            up = np.abs(resample_poly(ch[a:min(n, end + pad)], 4, 1)).reshape(-1, 4).max(axis=1)
+            env[i:end] = np.maximum(env[i:end], up[i - a:end - a])
+    return env
+
+
+def true_peak(audio: np.ndarray) -> float:
+    return float(true_peak_env(audio).max(initial=0))
 
 
 def band_balance(audio: np.ndarray, sr: int) -> dict:
@@ -56,7 +62,12 @@ TONAL_BY_STYLE = {
     "lofi": {"dull": 1.5, "harsh": 15.0},
     "ambient": {"mud": 34.0, "dull": 2.0},
     "horror": {"mud": 34.0, "low": 75.0, "dull": 1.5},
-    "electronic": {"low": 78.0},
+    **dict.fromkeys(("electronic", "house", "techno", "trance", "dnb", "dubstep", "ukgarage"), {"low": 78.0}),
+    "triphop": {"low": 75.0, "dull": 1.5},
+    "industrial": {"low": 75.0, "harsh": 30.0},
+    "dreampop": {"mud": 34.0},
+    "nordic": {"mud": 34.0, "low": 75.0, "dull": 1.5},
+    "folk": {"low": 60.0},
     "synthwave": {"low": 75.0},
     "epic": {"mud": 32.0, "low": 75.0},
     "chiptune": {"dull": 6.0, "harsh": 35.0},
@@ -66,12 +77,14 @@ TONAL_BY_STYLE = {
 }
 
 
-def tonal_limits(style: str | None) -> dict:
-    return {**TONAL, **TONAL_BY_STYLE.get(style or "", {})}
+def tonal_limits(style: str | None, second: str | None = None) -> dict:
+    """second: the style blended in (styles.blend). Its sound is wanted too, so the wider limit of the two counts."""
+    a, b = ({**TONAL, **TONAL_BY_STYLE.get(s or "", {})} for s in (style, second or style))
+    return {k: (min if k == "dull" else max)(a[k], b[k]) for k in a}
 
 
-def audio_report(audio: np.ndarray, sr: int, style: str | None = None) -> dict:
-    """style: the session's style sheet (styles.pick), which sets where the band-balance warnings start."""
+def audio_report(audio: np.ndarray, sr: int, style: str | None = None, second: str | None = None) -> dict:
+    """style, second: the session's style sheets (styles.blend), which set where the band-balance warnings start."""
     peak = float(np.abs(audio).max(initial=0))
     rms = float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
     rep = {
@@ -88,8 +101,9 @@ def audio_report(audio: np.ndarray, sr: int, style: str | None = None) -> dict:
         rep["stereo_correlation"] = round(float((l * r).sum()) / den, 2)
     w = []
     b = rep["bands_pct"]
-    lim = tonal_limits(style)
-    for_ = f" for {style}" if style in TONAL_BY_STYLE else ""
+    lim = tonal_limits(style, second)
+    for_ = " with ".join(s for s in (style, second) if s) if {style, second} & set(TONAL_BY_STYLE) else ""
+    for_ = for_ and f" for {for_}"
     if b:
         if b.get("low_mid", 0) > lim["mud"]:
             w.append(f"low-mids are heavy ({b['low_mid']}% of energy, 250-500 Hz; over {lim['mud']:g}%{for_}): likely "
@@ -152,7 +166,7 @@ def notes_report(p: Project) -> dict:
         if not notes:
             continue
         is_drums = (t.role or "").lower() in ("drums", "percussion", "drum kit", "kit") or \
-            (t.instrument is not None and t.instrument.name == "drums")
+            (t.instrument is not None and t.instrument.is_drum_kit)
         pitches = [n.pitch for _, n in notes]
         info = {"notes": len(notes), "range": f"{note_name(min(pitches))}-{note_name(max(pitches))}",
                 "velocity": f"{min(n.vel for _, n in notes)}-{max(n.vel for _, n in notes)}"}

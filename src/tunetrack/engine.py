@@ -11,28 +11,29 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from . import analysis, config, eqmap, plugins
+from . import analysis, config, drumkits, eqmap, plugins
 from .model import Device, Project, Track, file_lock
 from .synths import fx_dsp, synth_dsp
 
 
 # ---- device resolution ------------------------------------------------------------------------------------
 
-def resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
+def resolve_device(dev: Device, p: Project, instrument: bool, groups: list[str] | None = None) -> dict | None:
     """Device -> fully resolved spec the worker can load (paths, states, compiled DSP text). Its automation rides
-    along as written (beats), so a changed lane renders the track again."""
-    spec = _resolve_device(dev, p, instrument)
+    along as written (beats), so a changed lane renders the track again. groups: only these pieces of a built-in kit."""
+    spec = _resolve_device(dev, p, instrument, groups)
     if spec is not None and dev.automation:
         spec["automation"] = dev.to_json().get("automation", {})
     return spec
 
 
-def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
+def _resolve_device(dev: Device, p: Project, instrument: bool, groups: list[str] | None = None) -> dict | None:
     if dev.bypass:
         return None
     if dev.type == "synth":
@@ -44,11 +45,15 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
             return {"type": "vst3", "path": entry["path"], "host": entry["host"], "shell": entry.get("shell"),
                     "state": None, "params": eqmap.translate(eng, dev.params)[0], "name": entry["name"]}
     if dev.type == "builtin":
-        spec = {"type": "faust", "dsp": fx_dsp(dev.name, dev.params, p.tempo)}
+        spec = {"type": "faust", "dsp": fx_dsp(dev.name, dev.params, p.tempo, song_end=p.end)}
         if dev.sidechain and not instrument:
             spec["dsp_sc"] = fx_dsp(dev.name, dev.params, p.tempo, sidechain=True)
             spec["sidechain"] = dev.sidechain  # a track id; Renderer swaps it for the key track's render
         return spec
+    if dev.type in ("kit", "drum"):  # worked out once, then a sampled instrument like any other
+        build = drumkits.build_kit if dev.type == "kit" else drumkits.build_keys
+        only = {"groups": groups} if dev.type == "kit" and groups is not None else {}
+        return {"type": "sfz", "path": str(build(dev.name, dev.params, **only).resolve())}
     if dev.type == "sfz":
         path = Path(dev.name)
         if not path.is_absolute():
@@ -86,8 +91,34 @@ def _resolve_device(dev: Device, p: Project, instrument: bool) -> dict | None:
 
 
 def outputs_of(p: Project, t: Track) -> list[Track]:
-    """The output tracks fed by `t`'s instrument (a MODO DRUM kit split over its outputs), in track order."""
+    """The output tracks fed by `t`'s instrument (a drum kit split into its pieces), in track order."""
     return [x for x in p.tracks if x.kind == "output" and (x.feed or {}).get("track") == t.id]
+
+
+def kit_groups(p: Project, t: Track) -> list[str] | None:
+    """The groups (drumkits.GROUPS) of a split built-in kit that strip `t` plays: an output track its own, the kit's
+    own track what has no output track. None for any other track: it plays all its instrument has."""
+    if t.kind == "output":
+        src = next((x for x in p.tracks if x.id == (t.feed or {}).get("track")), None)
+        if src is None or src.instrument is None or src.instrument.type != "kit":
+            return None
+        return [g for g in [(t.feed or {}).get("group")] if g in drumkits.GROUPS]
+    if t.kind != "midi" or t.instrument is None or t.instrument.type != "kit" or not (outs := outputs_of(p, t)):
+        return None
+    out = {(x.feed or {}).get("group") for x in outs}
+    return [g for g in drumkits.GROUPS if g not in out]
+
+
+def strip_track(p: Project, t: Track) -> Track:
+    """The track as its strip plays it. Each strip of a split built-in kit is an instrument track of its own, with
+    the kit's notes for its pieces; any other track is itself."""
+    groups = kit_groups(p, t)
+    if groups is None:
+        return t
+    src = t if t.kind == "midi" else p.track(t.feed["track"])
+    notes = drumkits.group_notes(groups)
+    clips = [replace(c, notes=[n for n in c.notes if n.pitch in notes]) for c in src.clips]
+    return replace(t, kind="midi", instrument=src.instrument, clips=clips)
 
 
 def feeds_outputs(spec: dict | None) -> bool:
@@ -518,10 +549,14 @@ def _pan(audio: np.ndarray, pan) -> np.ndarray:
 
 
 def limiter(audio: np.ndarray, sr: int, ceiling_db: float = -1.0, lookahead_ms: float = 5.0) -> tuple[np.ndarray, float]:
-    """Brick-wall lookahead limiter (no overs at sample level). Returns (audio, max gain reduction dB)."""
+    """Brick-wall lookahead limiter: the true peak (between the samples too) stays at or under the ceiling.
+    Returns (audio, max gain reduction dB)."""
     from scipy.ndimage import minimum_filter1d, uniform_filter1d
     ceil = 10 ** (ceiling_db / 20)
     peak = np.abs(audio).max(axis=0)
+    if float(peak.max(initial=0)) <= ceil / 4:  # 12 dB under: nothing between the samples gets there
+        return audio, 0.0
+    peak = np.maximum(peak, analysis.true_peak_env(audio))
     req = np.minimum(1.0, ceil / np.maximum(peak, 1e-9))
     if req.min() >= 1.0:
         return audio, 0.0
@@ -531,7 +566,10 @@ def limiter(audio: np.ndarray, sr: int, ceiling_db: float = -1.0, lookahead_ms: 
     g = minimum_filter1d(g, size=hold, mode="nearest", origin=(hold - 1) // 2)  # hold ~30 ms after each peak
     g = uniform_filter1d(g, size=L, mode="nearest")
     g = np.minimum(g, req)
-    return (audio * g[None, :]).astype(np.float32), float(-20 * math.log10(max(g.min(), 1e-9)))
+    out = (audio * g[None, :]).astype(np.float32)
+    # a moving gain reshapes the wave a little, which can leave a peak a hair over: take that off the whole
+    trim = min(1.0, ceil / max(analysis.true_peak(out), 1e-9))
+    return (out * np.float32(trim)), float(-20 * math.log10(max(g.min() * trim, 1e-9)))
 
 
 def write_audio(path: Path, audio: np.ndarray, sr: int, fmt: str = "wav", bits: int = 24,
@@ -688,10 +726,11 @@ class Renderer:
         """Resolved, hashable description of everything that affects a track's pre-fader audio."""
         fx = [s for s in (resolve_device(d, self.p, False) for d in t.fx) if s]
         spec = {**self._base(), "fx": fx}
+        groups, t = kit_groups(self.p, t), strip_track(self.p, t)
         if t.kind == "midi":
             if not t.instrument or not any(c.notes for c in t.clips if not c.muted):
                 return None
-            spec["instrument"] = self._split(t, resolve_device(t.instrument, self.p, True))
+            spec["instrument"] = self._split(t, resolve_device(t.instrument, self.p, True, groups))
             spec["clips"] = [c.to_json() for c in t.clips if not c.muted]
             for c in spec["clips"]:
                 c.pop("name", None), c.pop("color", None), c.pop("id", None)
@@ -759,6 +798,7 @@ class Renderer:
 
     def _worker_track(self, t: Track, spec: dict, key: str, part: Path) -> dict:
         """Render one track in a worker process (DawDreamer, or the SFZ player) into `part`."""
+        t = strip_track(self.p, t)
         job = {k: v for k, v in spec.items() if k not in ("clips",)}
         job["fx"] = self._job_fx(spec.get("fx", []))
         job["out"] = str(part)
@@ -810,15 +850,12 @@ class Renderer:
         jobs = {t.id: (t, spec, part) for t, spec, part in batch}
         strips: dict[str, dict] = {}
 
-        # when the engine does not play SFZ itself, what the worker renders goes first and in parallel: SFZ tracks
-        # without inserts (finished here) and the dry SFZ stems the engine plays under the inserts of the others
+        # when the engine does not play SFZ itself, the worker first renders, in parallel, the dry SFZ stems the
+        # engine plays under these tracks' inserts (one without inserts never gets here: _worker_only)
         def worker_side(tid: str) -> None:
-            t, spec, part = jobs[tid]
+            t, spec, _part = jobs[tid]
             try:
-                if self._worker_only(spec):
-                    out["tracks"][tid] = self._worker_track(t, spec, self.key(spec), part)
-                else:
-                    self.render_track(t, {**spec, "fx": []})
+                self.render_track(t, {**spec, "fx": []})
             except Exception as e:  # noqa: BLE001
                 out["tracks"][tid] = {"error": str(e)}
 
@@ -828,7 +865,7 @@ class Renderer:
                 list(ex.map(worker_side, sfz))
         for tid, (t, spec, part) in jobs.items():
             if tid in out["tracks"]:
-                continue  # finished by the worker, or failed there
+                continue  # failed in the worker
             w: list[str] = []
             try:
                 strips[tid] = {"id": tid, "name": t.name, "kind": t.kind, **live.strip_source(self, t, spec, w)}
@@ -864,11 +901,14 @@ class Renderer:
             return x
 
         keys: dict[str, str] = {}  # key track id -> stem file, for keys rendered earlier
+        same = {self.key_fp[tid]: tid for tid in strips if tid in self.key_fp}
         for tid, s in strips.items():
             for d in s["fx"]:
                 kid = d.get("key")
                 if not kid or kid == "silent":
                     continue
+                if kid not in strips and self.key_fp.get(kid) in same:
+                    kid = d["key"] = same[self.key_fp[kid]]  # an identical track renders for both (_run_engine)
                 if kid in strips:
                     parent[find(kid)] = find(tid)
                 elif (f := self._key_stem(kid)) is not None:
@@ -1047,7 +1087,7 @@ class Renderer:
         report["warnings"] += eqmap.warnings(p)
         if not self.multi_out:
             for t in sources:
-                if t.kind == "midi" and outputs_of(p, t):
+                if t.kind == "midi" and outputs_of(p, t) and kit_groups(p, t) is None:
                     report["warnings"].append(
                         f"track '{t.name}' plays its whole kit on its own strip and its output tracks are silent: "
                         f"the '{self.backend}' renderer has no multi-out (the engine has)")
@@ -1123,14 +1163,30 @@ class Renderer:
     def _run_engine(self, todo: list[Track], specs: dict[str, dict], report: dict) -> list:
         """(track, audio, info, error) per track: cached renders read, every other track rendered in one engine
         batch (keys and the tracks they key in the same graph, so no rounds). Each cache file is locked while it
-        is rendered, in name order so that two processes cannot wait on each other."""
+        is rendered, in name order so that two processes cannot wait on each other. A lock is not re-entrant, so
+        nothing here may ask for a file twice: tracks exactly alike share one render, and what the worker renders
+        whole (_worker_only) is done before, as it may be the dry stem of a track in the batch too."""
         from contextlib import ExitStack
         keys = {t.id: self.key(specs[t.id]) for t in todo}
         cached = {t.id for t in todo if (self.cache / f"{keys[t.id]}.wav").exists()}
         infos: dict[str, dict] = {}
+        first: dict[str, Track] = {}  # cache key -> the track that renders it
+        for t in todo:
+            if t.id not in cached:
+                first.setdefault(keys[t.id], t)
+
+        def alone(t: Track) -> None:
+            try:
+                infos[t.id] = self.render_track(t, specs[t.id])[1]
+            except Exception as e:  # noqa: BLE001
+                infos[t.id] = {"error": str(e)}
+
+        if solo := [t for t in first.values() if self._worker_only(specs[t.id])]:
+            with ThreadPoolExecutor(max_workers=max(1, int(config.load_config().get("render_workers", 4)))) as ex:
+                list(ex.map(alone, solo))
         with ExitStack() as stack:
             batch = []
-            for t in sorted((t for t in todo if t.id not in cached), key=lambda t: keys[t.id]):
+            for t in sorted((t for t in first.values() if t.id not in infos), key=lambda t: keys[t.id]):
                 part = stack.enter_context(_cache_entry(self.cache / f"{keys[t.id]}.wav"))
                 if part is None:  # another process rendered it while we waited
                     cached.add(t.id)
@@ -1138,14 +1194,15 @@ class Renderer:
                     batch.append((t, specs[t.id], part))
             if batch:
                 res = self._engine_tracks(batch)
-                infos = res["tracks"]
+                infos.update(res["tracks"])
                 report["warnings"] += res["warnings"]
                 for t, _spec, part in batch:
                     if infos.get(t.id, {}).get("error"):
                         part.unlink(missing_ok=True)  # whatever a failed render left must not become the cache
         out = []
         for t in todo:
-            info = {"cached": t.id in cached, "key": keys[t.id], **infos.get(t.id, {})}
+            by = first.get(keys[t.id], t).id
+            info = {"cached": by in cached, "key": keys[t.id], **infos.get(by, {})}
             if info.get("error"):
                 out.append((t, None, None, info["error"]))
                 continue
@@ -1202,7 +1259,7 @@ class Renderer:
             out = _pan(audio * (10 ** (np.asarray(vol) / 20)), pan)
             return out.astype(np.float32)
 
-        def route(t: Track, sig: np.ndarray, master: np.ndarray):
+        def route(t: Track, sig: np.ndarray, master: np.ndarray, dry: np.ndarray):
             target = t.output if t.output in buses else "master"
             if target == "master":
                 master += sig
@@ -1210,13 +1267,14 @@ class Renderer:
                 bus_in[target] += sig
             for s in t.sends:
                 if s.get("to") in buses:
-                    bus_in[s["to"]] += sig * 10 ** (float(s.get("db", -12)) / 20)
+                    # a pre-fader send leaves before the fader and the pan
+                    bus_in[s["to"]] += (dry if s.get("pre") else sig) * np.float32(10 ** (float(s.get("db", -12)) / 20))
 
         master = np.zeros((2, self.n), dtype=np.float32)
         for t in sources:
             if t.id in pre:
                 post[t.id] = fader(t, pre[t.id])
-                route(t, post[t.id], master)
+                route(t, post[t.id], master, pre[t.id])
         # buses in dependency order (a bus may feed another bus)
         done: set[str] = set()
         for _ in range(len(buses) + 1):
@@ -1235,7 +1293,7 @@ class Renderer:
                     sig = self.render_fx(sig, b.fx, f"bus{bid}", f"bus '{b.name}'",
                                          report["warnings"] if report is not None else None)
                 post[bid] = fader(b, sig)
-                route(b, post[bid], master)
+                route(b, post[bid], master, sig)
                 done.add(bid)
         if len(done) < len(buses) and report is not None:
             report["warnings"].append("bus routing has a cycle; some buses were skipped")
@@ -1363,10 +1421,10 @@ class Renderer:
             rep["warnings"].append(f"master limiter reduced up to {gr:.1f} dB: mix is peaky; lower the loudest parts or raise target headroom")
         from . import styles
         try:
-            style = styles.pick(p.brief)
+            style = styles.blend(p.brief)
         except Exception:  # noqa: BLE001 - a broken style sheet must not stop a render
-            style = None
-        rep["mix"] = analysis.audio_report(mix, sr, style)
+            style = (None, None)
+        rep["mix"] = analysis.audio_report(mix, sr, *style)
         rep["warnings"] += rep["mix"].pop("warnings")
         if loop_pts:
             seam = analysis.loop_seam(mix[:, loop_pts[0]:], sr)
@@ -1441,7 +1499,8 @@ def sidechain_switch_warnings(p: Project) -> list[str]:
 
 def soloed_sources(p: Project) -> set[str]:
     """Ids of the source (non-bus) tracks that play given the solo buttons. Soloing a bus plays every track that
-    feeds it, directly or through other buses (via output or sends). No solo anywhere = every track."""
+    feeds it, directly or through other buses (via output or sends). A solo-safe track plays whatever is soloed.
+    No solo anywhere = every track."""
     sources = [t for t in p.tracks if t.kind != "bus"]
     # an output track (one output of a split kit) is muted with its instrument's track, and soloed with it
     by_id = {t.id: t for t in p.tracks}
@@ -1454,7 +1513,7 @@ def soloed_sources(p: Project) -> set[str]:
     def targets(t: Track) -> set[str]:
         return {t.output} | {s.get("to") for s in t.sends if s.get("to")}
 
-    keep = {t.id for t in soloed if t.kind != "bus"}
+    keep = {t.id for t in soloed if t.kind != "bus"} | {t.id for t in sources if t.solo_safe}
     wanted = {t.id for t in soloed if t.kind == "bus"}
     if wanted:
         buses = {t.id: t for t in p.tracks if t.kind == "bus"}
@@ -1488,7 +1547,7 @@ def export_midi(p: Project, path: Path) -> str:
     for t in p.tracks:
         if t.kind != "midi":
             continue
-        drums = (t.role or "").lower() in ("drums", "percussion") or (t.instrument and t.instrument.name == "drums")
+        drums = (t.role or "").lower() in ("drums", "percussion") or (t.instrument and t.instrument.is_drum_kit)
         ch = 9 if drums else next(channels, 0)
         events, _ = _track_events(p, t, tpb, ch)
         mf.tracks.append(_to_track(events, [mido.MetaMessage("track_name", name=t.name, time=0)]))

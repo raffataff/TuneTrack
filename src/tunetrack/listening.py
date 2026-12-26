@@ -499,7 +499,7 @@ def _track_notes(t: Track) -> list[tuple[float, Note]]:
 def _is_drum_track(t: Track, meta: dict | None) -> bool:
     if (t.role or "").lower() in DRUM_ROLES:
         return True
-    if t.instrument is not None and t.instrument.type == "synth" and t.instrument.name == "drums":
+    if t.instrument is not None and t.instrument.is_drum_kit:
         return True
     return bool(meta and (meta.get("drum_map") or {"drums", "kit"} & set(meta.get("tags", []))))
 
@@ -713,16 +713,22 @@ def mix_summary(audio: np.ndarray, sr: int) -> dict:
     from scipy.signal import welch
     f, pw = welch(audio.mean(axis=0), sr, nperseg=8192)
     rep["brightness_hz"] = int((f * pw).sum() / max(pw.sum(), EPS))
+    # level per octave against the loudness, so two recordings compare as if played equally loud
+    rep["tone_db"] = {n: round(max(-90.0, _db(float(pw[(f >= lo) & (f < min(hi, 20000))].sum()) * float(f[1]))
+                                   - rep["lufs"]), 1) for n, (lo, hi) in zip(OCT_LABEL, OCTAVES)}
     return {k: rep.get(k) for k in ("duration_s", "lufs", "loudness_range_lu", "true_peak_dbtp", "crest_db",
-                                    "brightness_hz", "stereo_correlation", "bands_pct")}
+                                    "brightness_hz", "stereo_correlation", "tone_db")}
 
 
-def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
+def compare_reference(ours: dict, ref: dict, target: float, whole: bool = True) -> list[str]:
+    """What a listener would hear between two mix_summary()s, in sentences. whole=False: a stretch against a section
+    of the reference, so the loudness of the piece and how far it moves are left out."""
     d = []
-    if ref["lufs"] > -100 and abs(ref["lufs"] - target) > 2:
-        d.append(f"the reference plays at {ref['lufs']} LUFS and this mix is delivered at {target}: set "
-                 f"project_set(target_lufs={round(ref['lufs'])}) to match it (quieter suits background game music)")
-    if ours.get("loudness_range_lu") is not None and ref.get("loudness_range_lu") is not None:
+    if whole and ref["lufs"] > -100 and abs(ref["lufs"] - target) > 3:
+        d.append(f"the reference plays at {ref['lufs']} LUFS, this mix is delivered at {target}: a level difference, not "
+                 f"a fault (everything below is measured at equal loudness). Released songs are mastered louder than "
+                 f"game music needs: change target_lufs only when the user wants that level")
+    if whole and ours.get("loudness_range_lu") is not None and ref.get("loudness_range_lu") is not None:
         x = ref["loudness_range_lu"] - ours["loudness_range_lu"]
         if abs(x) > 3:
             d.append(f"the reference {'moves more' if x > 0 else 'is steadier'} in level (loudness range "
@@ -732,13 +738,17 @@ def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
         more = ref["crest_db"] > ours["crest_db"]
         d.append(f"the reference is {'punchier (more transient peaks)' if more else 'denser/more compressed'} "
                  f"(crest {ref['crest_db']} vs {ours['crest_db']} dB)")
-    bands = []
-    for k, v in (ref.get("bands_pct") or {}).items():
-        mine = (ours.get("bands_pct") or {}).get(k, 0)
-        if abs(mine - v) >= 5:
-            bands.append(f"{k} {mine}% vs {v}%")
-    if bands:
-        d.append("band balance (this mix vs reference): " + ", ".join(bands))
+    more, less = [], []
+    for k, v in (ref.get("tone_db") or {}).items():
+        mine = (ours.get("tone_db") or {}).get(k)
+        if mine is None or max(mine, v) < -45:
+            continue  # neither has anything there
+        x = round(max(mine, -60.0) - max(v, -60.0), 1)
+        if abs(x) >= (6 if k in ("31 Hz", "16 kHz") else 3):  # the ends vary most, and an mp3 loses its top
+            (more if x > 0 else less).append(f"{k} {x:+g} dB")
+    if more or less:
+        d.append("tone at equal loudness, octave by octave, this mix has " + " and ".join(
+            x for x in (more and "more at " + ", ".join(more), less and "less at " + ", ".join(less)) if x))
     if ours.get("brightness_hz") and ref.get("brightness_hz"):
         r = ours["brightness_hz"] / ref["brightness_hz"]
         if r < 0.8 or r > 1.25:
@@ -752,13 +762,38 @@ def compare_reference(ours: dict, ref: dict, target: float) -> list[str]:
     return d
 
 
+def against_reference(audio: np.ndarray, sr: int, target: float, name: str, sheet: dict,
+                      span: tuple[int, int] | None = None) -> dict:
+    """The mix (or its samples span[0]:span[1]) next to a reference's sheet (reference.measure). A stretch is held
+    against the section of the reference that sits closest to it in level: a quiet verse is not judged by a chorus."""
+    from .reference import _trim, clock
+    if span is None:
+        i, j = _trim(audio, sr)
+        ours, theirs, at = mix_summary(audio[:, i:j], sr), sheet["mix"], None
+    else:
+        kw = _k_weight(audio, sr)
+        ours = mix_summary(audio[:, span[0]:span[1]], sr)
+        blocks = [_span_lufs(kw, a, a + 8 * sr) for a in range(0, max(1, audio.shape[1] - 8 * sr + 1), 4 * sr)]
+        here, loud = _span_lufs(kw, *span), max((v for v in blocks if v is not None), default=None)
+        under = min(0.0, here - loud) if here is not None and loud is not None else 0.0
+        parts = [x for x in sheet["detail"] if x["under"] is not None]
+        if parts and min(x["under"] for x in parts) > -1.5:
+            parts = []  # as loud throughout: any section would be a guess, so the whole recording
+        off = min((abs(x["under"] - under) for x in parts), default=0)
+        sec = max((x for x in parts if abs(x["under"] - under) <= off + 1), key=lambda x: x["to"] - x["from"], default=None)
+        theirs = sec["mix"] if sec else sheet["mix"]
+        at = f"{clock(sec['from'])}-{clock(sec['to'])}" if sec else None
+    return {"file": name, **({"reference_at": at} if at else {}), "this_mix": ours, "reference": theirs,
+            "differences": compare_reference(ours, theirs, target, span is None)}
+
+
 # ---- the report ---------------------------------------------------------------------------------------------------
 
-def report(p: Project, r, reference: str | None = None, probe: bool = True, section_bars: int | None = None,
+def report(p: Project, r, references: list[dict] | None = None, probe: bool = True, section_bars: int | None = None,
            tracks: list[str] | None = None, span: tuple[float, float] | None = None) -> dict:
     """Everything above for a project whose Renderer has run (r.master, r.post, r.pre). span: (start, end) in beats
     to report only the sections that overlap it, its bars in bar_lufs and masking measured inside it; levels stay
-    those of the whole mix."""
+    those of the whole mix. references: [{"file", "sheet"}] (reference.sheet) to hold the mix against."""
     sr, tm, bpb = r.sr, r.tm, p.beats_per_bar
     end = max(p.end, bpb)
     end_s = tm.sec(end)
@@ -790,7 +825,10 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
     bar_lufs = [_span_lufs(kw, int(tm.sec(i * bpb) * sr), int(tm.sec(min(end, (i + 1) * bpb)) * sr))
                 for i in range(n_bars)]
     bar_lufs = [None if v is None or v < -70 else int(round(v)) for v in bar_lufs]
-    audible_midi = [t for t in p.tracks if t.kind == "midi" and t.id in r.pre]
+    from .engine import outputs_of
+    heard = {t.id: [r.pre[i] for i in (t.id, *(o.id for o in outputs_of(p, t))) if i in r.pre]  # a split kit is all its strips
+             for t in p.tracks if t.kind == "midi"}
+    audible_midi = [t for t in p.tracks if heard.get(t.id)]
     onsets = np.array(sorted(s for t in audible_midi for s, _ in _track_notes(t)))
     sections = []
     for name, s, e in section_spans(p, end, section_bars):
@@ -880,7 +918,7 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
                     probes[t.id] = res
     verify = {}
     for t in sel:
-        info, w = verify_track(p, t, r.pre.get(t.id), probes.get(t.id))
+        info, w = verify_track(p, t, sum(heard[t.id][1:], heard[t.id][0]), probes.get(t.id))
         if info:
             verify[t.name] = info
         warns += w
@@ -904,12 +942,13 @@ def report(p: Project, r, reference: str | None = None, probe: bool = True, sect
         first, last = int(span[0] // bpb), min(n_bars, math.ceil(span[1] / bpb - 1e-9))
         out["bars"] = f"{first + 1}-{last}"  # bar_lufs starts at the first of these
         out["bar_lufs"] = bar_lufs[first:last]
-    if reference:
-        from .engine import _read
-        ref_audio = _read(Path(reference), sr)
-        ours = mix_summary(master[:, :music_n], sr)
-        theirs = mix_summary(ref_audio, sr)
-        out["reference"] = {"file": str(reference), "this_mix": ours, "reference": theirs,
-                            "differences": compare_reference(ours, theirs, target)}
+    if references:
+        cut = None
+        if span and int(round(tm.sec(min(span[1], end)) * sr)) - int(tm.sec(span[0]) * sr) >= 3 * sr:
+            cut = (int(tm.sec(span[0]) * sr), min(music_n, int(round(tm.sec(min(span[1], end)) * sr))))
+        rows = [against_reference(master[:, :music_n], sr, target, x["file"], x["sheet"], cut) for x in references]
+        for row in rows[1:]:
+            del row["this_mix"]  # said once
+        out["reference"] = rows[0] if len(rows) == 1 else rows
     out["warnings"] = warns
     return out

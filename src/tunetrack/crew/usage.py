@@ -1,7 +1,7 @@
 """Subscription limits (5-hour and weekly windows) as each agent app last reported them.
 
 Nothing here asks a service: it reads what the apps already wrote to disk.
-- claude: `rate_limit_event` lines in the crew's run logs (projects/*/studio/logs/*.jsonl, stream-json output).
+- claude: `rate_limit_event` lines in the crew's run logs (<songs folder>/*/studio/logs/*.jsonl, stream-json output).
 - codex: `rate_limits` in the Codex CLI's own session files (~/.codex/sessions/**/rollout-*.jsonl).
 agy and kilo have no such readout, so they come back as unknown. The formats are not documented and may change:
 anything that does not parse is skipped, never guessed.

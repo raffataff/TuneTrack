@@ -1,6 +1,6 @@
 ---
 title: Rock
-match: rock, hard rock, rock and roll, rock n roll, punk, pop punk, garage, grunge, indie rock, alt rock, alternative rock, classic rock, stoner, surf rock, power pop, guitar band
+match: rock, hard rock, rock and roll, rock n roll, punk, pop punk, garage, grunge, indie rock, alt rock, alternative rock, classic rock, stoner, surf rock, prog rock, progressive rock, psychedelic rock, power pop, guitar band
 about: A band in a room: drums, bass and guitars locked together, riffs you can sing, a chorus that hits harder.
 ---
 

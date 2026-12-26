@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tunetrack import synths  # noqa: E402
+from tunetrack import inserts, synths  # noqa: E402
 
 GEN = ROOT / "engine" / "gen"
 VENDOR = ROOT / "engine" / "third_party" / "faust"
@@ -48,6 +48,7 @@ def fx_source(name: str, sidechain: bool = False) -> tuple[str, dict]:
     params = dict(defaults)
     if name == "delay":
         params["delay_sec"] = defaults["time"] * 60.0 / 120.0
+    params.update({k: {"song_beat": 0.0, "song_bps": 2.0, "song_end": 1e6}[k] for k in inserts.CLOCKED.get(name, ())})  # live._clock_lanes
     return 'import("stdfaust.lib");\n' + "".join(_ctl(k, v) for k, v in params.items()) + body, params
 
 

@@ -25,7 +25,7 @@ window.Tracking = (() => {
 
   // ------------------------------------------------------------ track headers
   function headerButtons(t) {
-    if (t.kind === "bus") return "";
+    if (t.kind === "bus" || t.kind === "output") return "";  // a kit is armed on its own track
     const a = armed(t.id);
     const tip = t.kind === "audio" ? "Arm: record this track's input"
       : `Arm: ${a.keyboard ? `the keyboard ${esc(a.keyboard)}` : "any MIDI keyboard"} plays and records this track. Right-click: choose the keyboard`;
@@ -265,24 +265,26 @@ window.Tracking = (() => {
       fetch("/api/peaks?file=" + encodeURIComponent(file) + (S.take ? "&take=" + encodeURIComponent(S.take) : ""))
         .then(async (r) => { if (r.ok) { p.rate = +r.headers.get("X-Peaks-Per-Sec") || 200; p.data = new Uint8Array(await r.arrayBuffer()); } else p.data = null; })
         .catch(() => {})
-        .finally(() => { p.busy = false; if (document.body.dataset.room === "desk") drawArrangement(); });
+        .finally(() => { p.busy = false; if (document.body.dataset.room === "desk") { drawArrangement(); drawRoll(); } });
     }
     return p.data && p.data.length ? p : null;
   }
   // Min/max about the clip's middle, one column a pixel, only what is on screen. A clip plays its file from
-  // `offset` seconds: at its own tempo when stretched (`bpm`), otherwise following the tempo map.
-  function wave(g, c, x, w, top, h, col) {
+  // `offset` seconds: at its own tempo when stretched (`bpm`), otherwise following the tempo map. at: the waveform
+  // editor's own view ({zoom, sx, vw, gain, fill}); without it the arrangement's.
+  function wave(g, c, x, w, top, h, col, at = null) {
     const p = c.file && peaksOf(c.file); if (!p) return false;
-    const sx = lanesWrap.scrollLeft, x0 = Math.max(Math.floor(x), Math.floor(sx)), x1 = Math.min(Math.ceil(x + w), Math.ceil(sx + lanesWrap.clientWidth));
+    const zoom = at ? at.zoom : S.zoom, gain = at ? at.gain : 1;
+    const sx = at ? at.sx : lanesWrap.scrollLeft, x0 = Math.max(Math.floor(x), Math.floor(sx)), x1 = Math.min(Math.ceil(x + w), Math.ceil(sx + (at ? at.vw : lanesWrap.clientWidth)));
     const pk = p.data, n = pk.length, rate = p.rate, off = c.offset || 0, mid = top + h / 2, s0 = beatToSec(c.start);
     const flat = !(S.doc.tempo_changes || []).length, spb = 60 / (c.bpm || S.doc.tempo);
     const fileSec = window.Warp?.fileSec(c) || ((b) => off + (c.bpm || flat ? (b - c.start) * spb : beatToSec(b) - s0));  // hit markers: warped
-    g.fillStyle = col;
-    let a = fileSec(c.start + (x0 - x) / S.zoom);
+    g.fillStyle = at?.fill || col;
+    let a = fileSec(c.start + (x0 - x) / zoom);
     for (let px = x0; px < x1; px++) {
-      const b = fileSec(c.start + (px + 1 - x) / S.zoom), i0 = Math.max(0, Math.floor(a * rate)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(b * rate)));
+      const b = fileSec(c.start + (px + 1 - x) / zoom), i0 = Math.max(0, Math.floor(a * rate)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(b * rate)));
       let m = 0; for (let i = i0; i < i1; i++) if (pk[i] > m) m = pk[i];
-      if (m) { const ah = Math.max(1, m / 255 * h); g.fillRect(px, mid - ah / 2, 1, ah); }
+      if (m) { const ah = Math.min(h, Math.max(1, m / 255 * h * gain)); g.fillRect(px, mid - ah / 2, 1, ah); }
       a = b;
     }
     return true;

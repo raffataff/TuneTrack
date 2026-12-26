@@ -46,20 +46,21 @@
     return (b) => srcAt(c, b - c.start, m, pts);
   }
   // the marker near pixel x on a clip, or -1
-  function near(c, x) {
+  function near(c, x, zoom = S.zoom) {
     const m = c.warp || []; let best = -1, dist = 6;
-    m.forEach(([, b], i) => { const d = Math.abs((c.start + b) * S.zoom - x); if (d < dist) { dist = d; best = i; } });
+    m.forEach(([, b], i) => { const d = Math.abs((c.start + b) * zoom - x); if (d < dist) { dist = d; best = i; } });
     return best;
   }
   const inBand = (c, y, cy, ch, w) => c.kind === "audio" && w > 24 && ch >= 22 && y > cy + ch - BAND;
 
   // How far each stretch between pins is from the audio's own speed, along the bottom edge; each marker a line
   // through the clip with a tab on that edge. A stretch past ±15% is amber, past ±40% red (it will be heard).
-  function draw(g, c, x, w, cy, ch, sel, top = cy + 2) {
-    const m = marks(c), hv = S.hover && S.hover.clip === c.id && S.hover.zone === "warp" ? S.hover : null;
+  // zoom and hover: the waveform editor's own (desk.js); without them the arrangement's.
+  function draw(g, c, x, w, cy, ch, sel, top = cy + 2, zoom = S.zoom, hover = S.hover) {
+    const m = marks(c), hv = hover && hover.clip === c.id && hover.zone === "warp" ? hover : null;
     const d = S.drag && S.drag.kind === "warp" && S.drag.clip === c ? S.drag : null;
     if (!m.length && !hv) return;
-    const pts = anchors(c, m), bot = cy + ch, X = (u) => (c.start + unclock(c, u)) * S.zoom;
+    const pts = anchors(c, m), bot = cy + ch, X = (u) => (c.start + unclock(c, u)) * zoom;
     for (let i = 1; i < pts.length; i++) {
       const [s0, u0] = pts[i - 1], [s1, u1] = pts[i], x0 = X(u0), x1 = X(u1);
       const songSec = c.bpm ? beatToSec(c.start + u1) - beatToSec(c.start + u0) : u1 - u0, f = (s1 - s0) / Math.max(1e-9, songSec);
@@ -68,19 +69,19 @@
       g.fillRect(x0, bot - 3, Math.max(1, x1 - x0), 2);
     }
     m.forEach(([, b], i) => {
-      const mx = Math.round((c.start + b) * S.zoom) + 0.5, on = (d && d.idx === i) || (hv && hv.mark === i);
+      const mx = Math.round((c.start + b) * zoom) + 0.5, on = (d && d.idx === i) || (hv && hv.mark === i);
       g.strokeStyle = on ? CV.marker : "rgba(92,200,255,.75)"; g.globalAlpha = on || sel ? 1 : 0.6;
       g.beginPath(); g.moveTo(mx, top); g.lineTo(mx, bot - 2); g.stroke();
       g.fillStyle = on ? CV.marker : "#5cc8ff";
       g.beginPath(); g.moveTo(mx - 4, bot - 1); g.lineTo(mx + 4, bot - 1); g.lineTo(mx, bot - 8); g.closePath(); g.fill();
       g.globalAlpha = 1;
     });
-    if (hv && hv.mark < 0 && !d && S.tool === "object") {  // where a click would add one
-      const ax = Math.round(hv.at * S.zoom) + 0.5;
+    if (hv && hv.mark < 0 && !d && (S.tool === "object" || hover !== S.hover)) {  // where a click would add one
+      const ax = Math.round(hv.at * zoom) + 0.5;
       g.strokeStyle = "rgba(92,200,255,.45)"; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(ax, top); g.lineTo(ax, bot - 2); g.stroke(); g.setLineDash([]);
     }
     if (d && d.moved) {  // how far the hit moved and how much the audio either side is stretched
-      const b = m[d.idx][1], mx = (c.start + b) * S.zoom, ms = (beatToSec(c.start + b) - beatToSec(c.start + d.b0)) * 1000;
+      const b = m[d.idx][1], mx = (c.start + b) * zoom, ms = (beatToSec(c.start + b) - beatToSec(c.start + d.b0)) * 1000;
       const pct = (i) => { const [s0, u0] = pts[i], [s1, u1] = pts[i + 1], ss = c.bpm ? beatToSec(c.start + u1) - beatToSec(c.start + u0) : u1 - u0; return Math.round(ss / (s1 - s0) * 100); };
       const txt = `${ms >= 0 ? "+" : "−"}${Math.abs(ms).toFixed(1)} ms · ${pct(d.idx)}% | ${pct(d.idx + 1)}%`;
       g.font = `600 11px ${MONO}`; const tw = g.measureText(txt).width, tx = Math.min(x + w - tw - 8, Math.max(x + 4, mx - tw / 2));
@@ -105,21 +106,21 @@
       idx = m.filter(([, mb]) => mb < b).length;
       m.splice(idx, 0, [s, b]);
     }
-    S.drag = { kind: "warp", clip: c, marks: m, idx, b0: m[idx][1], x0: h.x, added: h.mark < 0, moved: false };
+    S.drag = { kind: "warp", clip: c, marks: m, idx, b0: m[idx][1], x0: h.x, added: h.mark < 0, moved: false, hit: h.hit };
     renderAll();
   }
   function move(e) {
-    const d = S.drag, c = d.clip, h = laneHit(e), m = d.marks, i = d.idx;
+    const d = S.drag, c = d.clip, h = d.hit ? d.hit(e) : laneHit(e), m = d.marks, i = d.idx;
     if (Math.abs(h.x - d.x0) > 2) d.moved = true;
     if (!d.moved) return;
     const raw = h.beat - c.start, b = e.altKey ? raw : snapB(h.beat) - c.start;
     // stay between the neighbours, in the clip and in the file
     const lo = (i > 0 ? m[i - 1][1] : 0) + MIN_BEATS, hi = i + 1 < m.length ? m[i + 1][1] - MIN_BEATS : c.length;
     m[i][1] = Math.max(lo, Math.min(hi, b));
-    drawArrangement();
+    drawArrangement(); drawRoll();
   }
   async function up(d) {
-    if (!d.moved && !d.added) { drawArrangement(); return; }
+    if (!d.moved && !d.added) { drawArrangement(); drawRoll(); return; }
     await save(d.clip, d.marks);
   }
   function menu(c, h) {

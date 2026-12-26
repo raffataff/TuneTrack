@@ -278,6 +278,12 @@ private:
                 if (m.isSysEx() || m.getRawDataSize() > 3)
                     continue;
                 m.setChannel (ch);
+                if (m.isNoteOn() && ! wasPlaying && wheel[(size_t) ch - 1] != wheelMiddle)
+                {
+                    // the song stopped in the middle of a bend: what is played now is in tune
+                    midi.addEvent (juce::MidiMessage::pitchWheel (ch, wheelMiddle), meta.samplePosition - from);
+                    wheel[(size_t) ch - 1] = wheelMiddle;
+                }
                 if (m.isNoteOn())       held.set ((size_t) m.getNoteNumber());
                 else if (m.isNoteOff()) held.reset ((size_t) m.getNoteNumber());
                 midi.addEvent (m, meta.samplePosition - from);
@@ -339,15 +345,18 @@ private:
                     midi.addEvent (juce::MidiMessage::noteOff ((int) (k / 128) + 1, (int) (k % 128)), 0);
                     sounding.reset (k);
                 }
-            if (! wasPlaying || pos != expected)
-            {
+            const bool jumped = ! wasPlaying || pos != expected;
+            if (jumped)
                 for (size_t k = 0; k < cc.size(); ++k)
                     if (cc[k] >= 0)
                         midi.addEvent (juce::MidiMessage::controllerEvent ((int) (k / 128) + 1, (int) (k % 128), cc[k]), 0);
-                for (size_t ch = 0; ch < 16; ++ch)
-                    if (bend[ch] >= 0)
-                        midi.addEvent (juce::MidiMessage::pitchWheel ((int) ch + 1, bend[ch]), 0);
-            }
+            // The wheel goes back to the middle where no bend comes before this point (a loop wrap, a bend taken out).
+            for (size_t ch = 0; ch < 16; ++ch)
+                if (const int want = bend[ch] >= 0 ? bend[ch] : wheelMiddle; want != wheel[ch] || (jumped && bend[ch] >= 0))
+                {
+                    midi.addEvent (juce::MidiMessage::pitchWheel ((int) ch + 1, want), 0);
+                    wheel[ch] = want;
+                }
         }
 
         const int64 end = pos + n;
@@ -358,6 +367,7 @@ private:
             const int at = (int) juce::jlimit<int64> (0, (int64) juce::jmax (0, n - 1), e.sample - pos);
             if (kind == 0x90 && e.d2 > 0)          sounding.set ((size_t) (ch * 128 + e.d1));
             else if (kind == 0x80 || kind == 0x90) sounding.reset ((size_t) (ch * 128 + e.d1));
+            else if (kind == 0xe0)                 wheel[(size_t) ch] = e.d1 | (e.d2 << 7);
             used |= (1u << ch);
             midi.addEvent (juce::MidiMessage (e.status, e.d1, e.d2), at);
         }
@@ -383,6 +393,8 @@ private:
     Transport& transport;
     std::bitset<2048> sounding;
     std::bitset<128> held;  // keyboard notes passed through and not yet released
+    static constexpr int wheelMiddle = 8192;
+    std::array<int, 16> wheel = [] { std::array<int, 16> w; w.fill (wheelMiddle); return w; }();  // where the song left it
     juce::uint32 used = 0;
     size_t index = 0;
     int64 expected = -1;
@@ -624,6 +636,10 @@ public:
     std::atomic<int> latencyBefore { 0 };  // how late the audio arriving here is, so automation stays in time
     std::atomic<float> peak[2] { 0.0f, 0.0f };
     std::atomic<int> bad { 0 };  // samples that arrived as NaN / infinity and were silenced
+    // the master's fader only (Session::stereo): what left it since the last look, for a VU and a correlation meter
+    bool measure = false;
+    std::atomic<float> sumL { 0.0f }, sumR { 0.0f }, sumLR { 0.0f };
+    std::atomic<int> sumN { 0 };
 
     // Offline renders only (message thread, no device running): the strip's audio before the fader, written to a
     // file from song position 0 for `left` samples. The first `skip` samples are the latency of the plugins
@@ -708,6 +724,17 @@ public:
             panTrimNow = p->panTrim;
         }
 
+        if (measure)
+        {
+            float ll = 0.0f, rr = 0.0f, lr = 0.0f;
+            for (int i = 0; i < n; ++i) { ll += l[i] * l[i]; rr += r[i] * r[i]; lr += l[i] * r[i]; }
+            // one writer; a look that lands in between loses at most this block
+            sumL.store (sumL.load (std::memory_order_relaxed) + ll, std::memory_order_relaxed);
+            sumR.store (sumR.load (std::memory_order_relaxed) + rr, std::memory_order_relaxed);
+            sumLR.store (sumLR.load (std::memory_order_relaxed) + lr, std::memory_order_relaxed);
+            sumN.fetch_add (n, std::memory_order_relaxed);
+        }
+
         const auto ml = buf.getMagnitude (0, 0, n), mr = buf.getMagnitude (1, 0, n);
         if (ml > peak[0].load (std::memory_order_relaxed)) peak[0].store (ml, std::memory_order_relaxed);
         if (mr > peak[1].load (std::memory_order_relaxed)) peak[1].store (mr, std::memory_order_relaxed);
@@ -727,11 +754,20 @@ class GainNode : public TtProcessor
 public:
     GainNode() : TtProcessor ("gain", 2, 2) {}
     std::atomic<float> gain { 1.0f };
+    // a pre-fader send leaves before the fader, which is where a strip is muted and where NaN is silenced: it does
+    // both for itself
+    std::atomic<bool> pre { false }, open { true };
 
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
-        const float target = gain.load (std::memory_order_relaxed);
+        const bool before = pre.load (std::memory_order_relaxed);
+        const float target = before && ! open.load (std::memory_order_relaxed) ? 0.0f : gain.load (std::memory_order_relaxed);
         const int n = buf.getNumSamples();
+        if (before)
+            for (int c = 0; c < buf.getNumChannels(); ++c)
+                for (auto* x = buf.getWritePointer (c), *end = x + n; x != end; ++x)
+                    if (! std::isfinite (*x))
+                        *x = 0.0f;
         if (! primed) { cur = target; primed = true; }
         if (cur == target)
         {
@@ -748,6 +784,40 @@ public:
 private:
     float cur = 1.0f;
     bool primed = false;
+};
+
+// ---- The control room: between the mix and the speakers. Level (dim) and mono; at rest it leaves the audio alone ----
+
+class MonitorNode : public TtProcessor
+{
+public:
+    MonitorNode() : TtProcessor ("monitor", 2, 2) {}
+    std::atomic<float> gain { 1.0f };
+    std::atomic<bool> mono { false };
+
+    void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
+    {
+        const float g = gain.load (std::memory_order_relaxed), m = mono.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+        const int n = buf.getNumSamples();
+        if (n == 0 || buf.getNumChannels() < 2 || (g == 1.0f && curG == 1.0f && m == 0.0f && curM == 0.0f))
+            return;
+        const float dg = (g - curG) / (float) n, dm = (m - curM) / (float) n;
+        float* l = buf.getWritePointer (0);
+        float* r = buf.getWritePointer (1);
+        for (int i = 0; i < n; ++i)
+        {
+            curG += dg;
+            curM += dm;
+            const float mid = 0.5f * (l[i] + r[i]);
+            l[i] = curG * (l[i] + curM * (mid - l[i]));
+            r[i] = curG * (r[i] + curM * (mid - r[i]));
+        }
+        curG = g;
+        curM = m;
+    }
+
+private:
+    float curG = 1.0f, curM = 0.0f;
 };
 
 }  // namespace tt

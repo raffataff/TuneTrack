@@ -243,7 +243,7 @@ def written(notes) -> list[tuple[float, float, int]]:
 def _is_drums(t: Track) -> bool:
     if any(w in f"{t.name} {t.role or ''}".lower() for w in DRUM_WORDS):
         return True
-    if t.instrument is not None and t.instrument.type == "synth" and t.instrument.name == "drums":
+    if t.instrument is not None and t.instrument.is_drum_kit:
         return True
     if t.instrument is not None and t.instrument.patch:
         try:

@@ -138,7 +138,7 @@ def test_a_key_without_notes_feeds_silence_with_a_warning(proj):
     api.track_add("Ghost", "synth:drums")
     api.fx_add("Pad", {"type": "builtin", "name": "compressor", "params": DUCK}, sidechain="Ghost")
     r, rep = _render()
-    assert any("sidechain key 'Ghost' has no audio" in w for w in rep["warnings"])
+    assert any("sidechain key 'Ghost Kick' has no audio" in w for w in rep["warnings"])
     assert abs(_beat_dip_db(_pad(r), r.sr)) < 1.5
 
 

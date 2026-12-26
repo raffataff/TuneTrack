@@ -429,7 +429,7 @@ class Floor:
             work.mkdir(parents=True, exist_ok=True)
             launch = runners.Launch(
                 runner=occ["runner"], model=model, effort=occ.get("effort"),
-                system=briefs.system(seat, in_take, s.get("notes", ""), self._style()),
+                system=briefs.system(seat, in_take, s.get("notes", ""), *self._style()),
                 prompt=briefs.task_prompt(told, studio.studio_status(self.session), take,
                                           [done[d] for d in task.get("depends", []) if d in done],
                                           unread, audition, asked, more, self._request()),
@@ -491,12 +491,13 @@ class Floor:
         except (OSError, ValueError, KeyError):
             return None
 
-    def _style(self) -> str | None:
-        """The session's genre style sheet, read at each launch (the Producer may set it mid-session)."""
+    def _style(self) -> tuple[str | None, str | None]:
+        """The session's genre style sheets, main and second, read at each launch (the Producer may set them
+        mid-session)."""
         try:
-            return styles.pick(Project.load(self.path).brief)
+            return styles.blend(Project.load(self.path).brief)
         except (OSError, ValueError, KeyError):
-            return None
+            return None, None
 
     @staticmethod
     def _last_work(task: dict, asked: dict | None, more: list, st: dict) -> bool:

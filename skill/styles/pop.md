@@ -1,6 +1,7 @@
 ---
 title: Pop
-match: pop, pop song, synth pop, synthpop, electropop, dance pop, indie pop, dream pop, hyperpop, k pop, k-pop, kpop, anthem, radio, chart, mainstream, power ballad, theme song
+match: pop, pop song, synth pop, synthpop, electropop, dance pop, indie pop, hyperpop, k pop, k-pop, kpop, power ballad
+setting: anthem, radio, chart, mainstream, theme song
 about: Hooks first: a chorus you know after one listen, tight modern production, sections that keep giving you something new.
 ---
 
@@ -35,7 +36,7 @@ about: Hooks first: a chorus you know after one listen, tight modern production,
 - Bass: an 8th-note pulse or a syncopated pattern with the kick; sidechain-like ducking under the kick.
 
 ## sound
-- Clean, current sounds: a sampled or punchy synth kit ([drums] works), [analog_bass] or [sub_bass], a piano or
+- Clean, current sounds: a sampled or punchy synth kit (kit:pop, electropop, rnb), [analog_bass] or [sub_bass], a piano or
   [epiano], [supersaw] and [saw_pluck] for chords and hooks, a bright [lead] for the topline.
 - Prefer one great sound to three okay ones.
 

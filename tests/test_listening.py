@@ -96,7 +96,7 @@ def song(tmp_path):
     api.markers(add=[{"at": "1:1", "name": "A"}, {"at": "3:1", "name": "B"}])
     api.track_add("Lead", "synth:lead", role="lead", volume_db=-6)
     api.track_add("Bass", "synth:sub_bass", role="bass", volume_db=-8)
-    api.track_add("Drums", "synth:drums", role="drums")
+    api.track_add("Drums", {"type": "synth", "name": "drums"}, role="drums")
     api.write("Lead", "A4:q!mf C5 E5 D5 | C5:h A4:h | E5:q G5 A5 G5 | E5:w", at="1:1")
     api.write("Bass", "A2:h A2 | F2:h G2 | A2:h A2 | E2:w", at="1:1")
     api.drums("Drums", {"kick": "x...x...x...x...", "hat": "..x...x...x...x."}, at="1:1", bars=4)
@@ -111,7 +111,7 @@ def _per_sample(monkeypatch, on: bool) -> None:
 
 
 def test_listen_end_to_end(song, monkeypatch):
-    # per-sample synths free a releasing voice at its first near-silent sample, so the built-in kit chokes the
+    # per-sample synths free a releasing voice at its first near-silent sample, so the old drum synth chokes the
     # crash at its note-off: a stand-in for a sampled kit that really does stop there
     _per_sample(monkeypatch, True)
     rep = api.listen()
@@ -233,6 +233,9 @@ def test_band_warnings_move_with_the_style():
     audio = np.stack([dark, dark])
     assert any("dull" in w for w in analysis.audio_report(audio, SR)["warnings"])
     assert not any("dull" in w for w in analysis.audio_report(audio, SR, "lofi")["warnings"])
+    assert not any("dull" in w for w in analysis.audio_report(audio, SR, "rock", "lofi")["warnings"])  # a blend
+    assert analysis.tonal_limits("lofi", "rock")["harsh"] == analysis.TONAL["harsh"]  # the wider of the two
+    assert analysis.tonal_limits("lofi")["harsh"] == analysis.TONAL_BY_STYLE["lofi"]["harsh"]
 
 
 def test_the_briefs_reference_file_is_compared_by_default(song):

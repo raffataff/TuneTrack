@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, notation, plugins, synths, theory
+from . import config, drumkits, inserts, notation, plugins, synths, theory
 from .model import Clip, Device, Project, Track
 
 POLL_S = 15.0      # how often the watched folders are looked at
@@ -216,13 +216,18 @@ def _items() -> list[dict]:
             it["about"] = m["description"]
         out.append(it)
     out.extend(_sfz_item(f) for f in _sfz_files())
+    for k in drumkits.kits():
+        out.append({"id": f"kit:{k['id']}", "kind": "instrument", "source": "kit", "name": k["name"], "by": k["style"],
+                    "about": k["about"], "maker": BUILTIN_MAKER, "type": "Drums / Percussion", "tags": ["drums", "kit"]})
     for k, (_t, desc, _p) in synths.SYNTHS.items():
+        if k == "drums":  # the old drum machine: kept for songs that have it
+            continue
         out.append({"id": f"synth:{k}", "kind": "instrument", "source": "synth", "name": k, "by": "built-in",
                     "about": desc, "maker": BUILTIN_MAKER,
                     "type": _by_rules(_INSTRUMENT_RULES[1:3], _text(k)) or "Synth"})
     for k, (desc, _p, _b) in synths.FX.items():
         out.append({"id": f"builtin:{k}", "kind": "effect", "source": "builtin", "name": k, "by": "built-in",
-                    "about": desc, "maker": BUILTIN_MAKER, "type": _by_rules(_EFFECT_RULES, _text(k)) or "Other"})
+                    "about": desc, "maker": BUILTIN_MAKER, "type": inserts.TYPES.get(k) or _by_rules(_EFFECT_RULES, _text(k)) or "Other"})
     return out
 
 
@@ -235,7 +240,7 @@ def _marked(items: list[dict]) -> list[dict]:
         known = set(seen["seen"])
         added = seen.get("added", {})
     for it in items:
-        if it["id"] not in known and it["source"] != "synth" and it["source"] != "builtin":
+        if it["id"] not in known and it["source"] not in ("synth", "builtin", "kit"):
             it["new"] = True
             if it["id"] in added:
                 it["added"] = added[it["id"]]
@@ -243,9 +248,9 @@ def _marked(items: list[dict]) -> list[dict]:
 
 
 def catalog(query: str | None = None, kind: str | None = None) -> dict:
-    """Every instrument and effect: VST3 plugins, saved patches, SFZ instruments, built-in synths and effects.
+    """Every instrument and effect: VST3 plugins, saved patches, SFZ instruments, drum kits, built-in synths and effects.
     Each item: id (what track_add / track_update / fx_add take), kind (instrument | effect), source (vst3 | patch |
-    sfz | synth | builtin), name, by (the plugin file, the plugin a patch is of, or the SFZ library), maker (the
+    sfz | kit | synth | builtin), name, by (the plugin file, the plugin a patch is of, or the SFZ library), maker (the
     company: a patch's is its plugin's, built-ins are TuneTrack's), type (one of EFFECT_TYPES or INSTRUMENT_TYPES),
     and when they apply: tags, role, about, new (arrived since the user last looked), missing (its file is gone)."""
     items = _marked(_items())
@@ -256,7 +261,7 @@ def catalog(query: str | None = None, kind: str | None = None) -> dict:
         def hay(i):
             return " ".join([i["name"], i["by"], i["maker"], *i.get("tags", [])]).lower()
         items = [i for i in items if all(w in hay(i) for w in words)]
-    order = {"patch": 0, "vst3": 1, "sfz": 2, "synth": 3, "builtin": 4}
+    order = {"patch": 0, "vst3": 1, "sfz": 2, "kit": 3, "synth": 4, "builtin": 5}
     items.sort(key=lambda i: (not i.get("new"), i["kind"], order[i["source"]], i["by"].lower(), i["name"].lower()))
     return {"items": items, "new": sum(1 for i in items if i.get("new")), "watch": gear_state()}
 
@@ -422,12 +427,14 @@ PHRASES = {
     "drums": ("C2:q!110 F#2:e!90 F#2:e!70 D2:q!105 F#2:e!90 F#2:e!70 | C2:e!110 C2:e!95 F#2:e!90 A#2:e!80 "
               "D2:q!105 F#2:e!90 C#3:e!100",) * 2,
 }
-FX_SOURCE = ("synth:epiano", "chords"), ("synth:drums", "drums")  # what an effect is heard on
+FX_SOURCE = ("synth:epiano", "chords"), ("kit:pop", "drums")  # what an effect is heard on
 
 
 def _phrase_for(item_id: str) -> str:
     """The phrase that suits an instrument: drums for kits, bass for basses, chords for pads, else a melody."""
     words = item_id.lower()
+    if item_id.startswith("drum:"):  # one drum tuned to the keys: an 808 line
+        return "bass"
     if item_id.startswith("patch:"):
         try:
             m = plugins.get_patch(item_id[6:])

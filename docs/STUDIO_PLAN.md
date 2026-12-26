@@ -131,7 +131,7 @@ On `main`.
 | `src/tunetrack/picture.py` | Stage 5: the video the music is written to (`set_video`, `probe`, `scan` for cuts and production sound, `sheet` for frames, `mux`), hit points (`edit_hits`, `hit_rows`), the tempo that catches them (`fit_constant`, `fit_map`, `best_start`), timecode (`timecode`, `parse_time`, `tc_args`: drop-frame too) and the guide (`guide_stem`). `web/picture.js` is its lane and video window on the Desk; `bench._picture` and `studio.js workPicture` the Spotting seat's CUES. |
 | `src/tunetrack/tracking.py` | Stage 4: what a recording becomes (`passes`, `place_audio`, `place_midi`, `commit`) and comping (`comp`, `split_clip`). `livehost.py` holds what is armed and runs `record` / `record_stop`; `web/tracking.js` is the Desk's side. |
 | `src/tunetrack/gear.py` | Stage 6: every instrument and effect (`catalog`), NEW marks (`<library>/gear.json`), the folder watcher (`start_watch`, `poll`, `gear_folders`, `gear_rescan`) and hearing gear (`audition`, live or rendered). `web/gear.js` is the GEAR drawer. |
-| `src/tunetrack/styles.py` | Stage 6: genre style sheets from `skill/styles/*.md`; `pick(brief)` and `section(style, seat)`, which `briefs.system` appends. |
+| `src/tunetrack/styles.py` | Stage 6: genre style sheets from `skill/styles/*.md`; `blend(brief)` (the main and the second style), `style_match` (what the dialogs show) and `section(style, seat, second)`, which `briefs.system` appends. The picker is `web/stylepick.js`. |
 | `src/tunetrack/desktop.py` | Stage 6: `tunetrack app` (Edge or Chrome `--app` window, its own profile) and the Start menu shortcut; the server's idle quit is `server._should_quit`. |
 | `src/tunetrack/model.py`, `engine.py`, `api.py` | Small changes, below. |
 
@@ -194,7 +194,7 @@ Changes to existing code that are easy to miss:
   (null: the session), so a bench edit lands in what the bench shows whatever the Desk is on.
 - `/api/call` refuses (409) a Desk call on a take that is accepted or closed: a page a moment behind would have
   edited a folder nobody will hear.
-- Edits that name a thing by its place in a list (`fx_update`, `fx_remove`, `track_move`: `BY_PLACE` in `app.js`)
+- Edits that name a thing by its place in a list (`fx_update`, `fx_remove`, `fx_move`, `track_move`: `BY_PLACE` in `app.js`)
   carry the revision the page read (`rev` in the call body, `api.expected_rev` on the server) and are refused if the
   project has moved on; the page reloads. Field edits (a fader, a pan, mute) do not: the last writer wins per field.
 - `mcp_server._mix_pass`: a working `render()` (no `out`) by a launched Mix agent comes back with `mix_pass` first
@@ -346,7 +346,7 @@ On `crew-usage` (2026-11-16, merged in PR #7):
 - **REPORTS** (key on the monitor): what the crew has filed, each opened in a reader, the scorecard for this
   session, and ASK FOR A REVIEW.
 - **Desk room**: the arrangement, piano roll, mixer, track inspector, render report and brief. A bar across the
-  top says what the Desk is editing: `SESSION` (green lamp, `LIVE · REV n`) or a take (cyan lamp and a cyan edge
+  top says what the Desk is editing: `SESSION` (green lamp, `THE SONG · REV n`) or a take (cyan lamp and a cyan edge
   round the whole Desk, a readout of seat, task and number of changes, tags for HANDED IN, RETURNED n× and
   SESSION MOVED ON). Under the ruler is the **chord lane**: the chord track drawn as blocks (an amber edge marks a
   chord in another key). Double-click a bar to write its chord (symbols or roman numerals; several in one slot share
@@ -375,7 +375,7 @@ outside the take's seat's department is flagged in `take_diff`, not blocked.
 ### Environment variables for a seated process
 
 `TUNETRACK_SEAT`, `TUNETRACK_SESSION` (session folder), `TUNETRACK_PROJECT` (take folder, or the session),
-`TUNETRACK_HOME` (library), `TUNETRACK_PROJECTS`.
+`TUNETRACK_HOME` (library), `TUNETRACK_PROJECTS` (songs; without it, `projects_dir` in `config.json`, then `projects/`).
 
 ---
 
@@ -1057,14 +1057,23 @@ installed for their user) as display fonts. All of that is the second cut, below
   the Desk (taking the engine back), and the tag reads `LIVE · GEAR AUDITION`.
   Fixed on the way: `gear_seen(ids)` before the first look marked everything else new; `gear_folders(remove=)`
   did not expand `~`; the watcher rewrote `gear.json` every 15 s.
-- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Twenty-three sheets: chiptune, lofi,
+- **Genre style sheets** (`styles.py`, `skill/styles/*.md`, `tests/test_styles.py`). Thirty-nine sheets: chiptune, lofi,
   orchestral, epic (hybrid battle), synthwave, cozy, ambient, horror, electronic, playful, rock, metal, jazz,
   hiphop, celtic, western, eastasian, funk, pop, latin, reggae, blues, anime (the last thirteen
-  added 2026-11-29). Each has a front matter
+  added 2026-11-29); since 2026-12-26 house, techno, trance, dnb, dubstep, ukgarage and idm (split from electronic,
+  which stays for EDM and general cues), folk, triphop, dreampop, industrial, nordic, balkan, middleeastern, indian and
+  afro, with ambient, horror, playful, cozy and synthwave deepened. A test checks that the synths, kits, effects and
+  rhythms a sheet names exist. Since the same day built-in synths follow cc("bend") too, two semitones each way
+  (`tests/test_synth_bend.py`), and the sheets say so. Each has a front matter
   (title, the genre words that pick it, one line about it) and a few lines per seat. `briefs.system(style=)` adds
   the seat's section after its craft text; the floor reads the session's style at each launch (`Floor._style`).
-  The style is `brief.style` when set (`project_set(brief={"style": ...})`, checked against the sheets; "none"
-  clears it), else the sheet whose genre words appear most in `brief.genre` ("epic orchestral battle" is epic).
+  Since 2026-12-26 a session has a main style and may have a second one to borrow from (`styles.blend`):
+  `brief.style` and `brief.style2` when set (a sheet's name, "none" for no sheet, "auto" to clear), else the words of
+  `brief.genre`. The last genre word of the first phrase is the main one ("orchestral rock with electronic" is rock,
+  then orchestral); moods and places ("dark", "space") never outvote a genre, and a genre no sheet fits gets none
+  ("barbershop"). Front matter: `match`, `loose`, `setting`, `leads` (see `styles.py`). Each seat reads
+  its section of both, the main one winning; render's band warnings take the wider limit of the two; `balance()`
+  goes by the main one. `project_set` answers with `style_sheets`. Not yet used in a real crew run.
   The Producer's craft lists the names and says to set it while planning; the BRIEF dialog and the Desk's Brief
   panel have a STYLE menu (`styles.style_list`). A test keeps every section to the tools its seat has. The Mix
   craft's stale "EQ cannot be automated" now points at `automation(device=)`.
@@ -1115,6 +1124,30 @@ virtualised there), voice talkback (needs a microphone and the browser's speech 
   lamp, readouts, M/S, a name plate; insert and send sections are as tall on every strip so the faders line up;
   buses after a BUSES divider; the master pinned on the right with band balance, LUFS and true peak. An effect's
   settings open on the right in MIX. The old Desk mixer (`renderMixer`) and studio.js's `workConsole` body are gone.
+  **Rebuilt 2026-12-25** (uncommitted): `consolefx.js` (curves, dials, graphs; the curves are the built-in effects' own
+  filters, within 0.13 dB of what they do to an impulse), `consolecentre.js` (VU and phase meters, loudness, scenes,
+  control room) and `console.js` (strips, the insert rack, the CHANNEL page). Inserts move by drag or Alt+arrows
+  (`fx_move`: within a strip, to another, to the master, or a copy). The INPUT section is a `builtin:input` effect in
+  the chain, added first when one of its controls is first touched; the rack leaves it out but its place counts. New in
+  the model: `solo_safe`, `group` (A to H, moved by the page), `pre` on a send, `Project.scenes` (`mix_scene`,
+  `mixdesk.py`). The engine reports gain reduction per insert and the mix's rms and correlation, and its MonitorNode
+  does level, dim and mono after the master, so a render never has them. A page rendering without LIVE does the same
+  through `MON` in `app.js`. Low windows drop INPUT, then SCREENS, then SENDS, so the faders keep their travel.
+- **Physics and maths inserts** (2026-12-25, uncommitted): 17 built-in effects in `src/tunetrack/inserts.py` (README has the
+  list, the file's head the house rules). Each setting's default, range, unit and knob travel sit in one table that feeds
+  `synths.FX`, `FX_RANGES`, the console's knobs and GEAR's types; `consolefx.js` draws each. Clocked ones get the beat from
+  `live._clock_lanes`; the DawDreamer fallback counts from the project's tempo and ignores tempo changes. Both engines agree to
+  -85 dB or better (`riser` -44: free-running oscillators). `tests/test_inserts.py`.
+- **Drum kits** (2026-12-25, uncommitted): `drumsynth.py` (the voices, numpy), `drumbook.py` (209 sounds and 53 kits as
+  data: add or tune a sound here only), `drumkits.py` (kits, mixing, saved kits, cache). A sound is rendered once per dial
+  setting into `library/drums/samples`, a generated `.sfz` in `library/drums/kits` maps it, and the ordinary sampler plays it,
+  so the engine needed no change. `Device(type="kit"|"drum")`. A saved kit is written out into the song when it is put on a
+  track, so deleting it breaks nothing. The Faust `synth:drums` is hidden but still plays in old songs; the string
+  `"synth:drums"` on a new track means `kit:909`. The sheet is `web/drums.js`. A kit is split like
+  MODO: its output tracks are Kick, Snare, Clap, Hat, Toms, Cymbals and Perc (`drumkits.GROUPS`). There is no plugin
+  with outputs behind them: `engine.strip_track` makes each one an ordinary instrument track with the kit's pieces and
+  notes of its group, so both players and the cache need nothing special (a hat edit renders only the hat). The kit's
+  own strip plays the groups that have no track. Splitting an existing kit moves its inserts, fader and sends to the bus. `tests/test_drumkits.py`.
 - **GEAR grouping** (built by an Opus subagent, reviewed): a GROUP BY switch, MAKER or TYPE (TYPE by default for
   EFFECTS); `gear.catalog()` items carry `maker` and `type` (VST3 sub-categories when a scan stores them, else
   name and tag keywords). 59 gear tests.
@@ -1315,6 +1348,30 @@ Left:
 3. The crew's "workflow" cable view (seats, tasks, takes) was not built; only the audio routing.
 
 ---
+
+**Reference tracks (2026-12-25, uncommitted).** `reference.py` measures a recording once (sheet in `<session>/cache/reference-*.json`,
+file in `<session>/references/`); `brief.reference_tracks` lists them with what the user lends (`use`: mix, form, groove, key).
+`project_info` shows each in a line, `listen()` holds the mix against the `mix` ones, the Brief tab has the card (`web/refs.js`).
+The old `brief.reference_file` still counts as a mix reference and becomes a listed one at the first change. Left out because it
+scored near chance on the owner's songs: which sections repeat. Not checked on commercial songs.
+
+**Chords and beats of a reference (2026-12-26, uncommitted).** `chordbeat.py` runs two small ONNX models (`src/tunetrack/models/`,
+13 MB: beat_this small0 and BTC large, both MIT) with onnxruntime, the optional extra `chords`; the spectra they need are made
+in numpy. New use `chords`; the beats also give the tempo, beats a bar and section starts. The cache mark holds whether the reader
+is there, so installing it measures again. Tried and left out: splitting stems first (no gain for chords), bass, melody
+and note transcription (scored poorly), a penalty for changing chord (no gain).
+
+**Studio room polish (2026-12-25).**
+
+- **Rack faces** (`rack.css`): one grid for every unit; the faces close up by the rack's own width (`rkM`, `rkS` on
+  `#units`, set by a ResizeObserver in `studio.js`), since the side column is the user's to size.
+- **Three displays per seat** (`screenfx.js`), stepped with the DISPLAY keys left of the glass (or the arrow keys on
+  them); the choice is `studio_layout.disp`. `ScreenFX.show / state / io / kick` drive them; the IN and OUT lamps and a
+  wavefront on the glass follow `crewlinks.js`. Off with motion off: one still frame each.
+- **GEAR** is hidden in the Studio room but keeps its place, so no key moves between rooms.
+- **Escape** closes a menu, then a dialog (its Cancel key if it has one), then the sheet, one layer per press.
+- **Needs You**: the bay's cards carry the key answers (`TTNeeds.bay`; a note opens in the card, DISCARD asks for a
+  second press; the title opens the sheet). The sheet says ALL CLEAR and closes itself after the last item.
 
 ## 7. Only the owner can do these
 

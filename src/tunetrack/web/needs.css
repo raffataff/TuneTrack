@@ -50,6 +50,10 @@
 .nyEmpty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-width: 520px; padding: 48px 34px; color: var(--muted); }
 .nyEmpty b { font: 600 16px var(--ui); color: var(--ink); }
 .nyEmpty p { margin: 0; }
+.nyEmpty.done { align-self: center; margin: auto; align-items: center; text-align: center; }
+.nyEmpty.done b { font: 22px var(--screen); letter-spacing: .14em; color: var(--green); text-shadow: 0 0 10px rgba(79,220,132,.5); }
+.nyBackBar { display: block; width: 180px; height: 2px; margin-top: 8px; background: var(--green); transform-origin: left; animation: nyBack 1.3s linear forwards; }
+@keyframes nyBack { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
 /* the Producer's verdict, and the seat's own words */
 .nyVerdict { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; align-items: baseline; padding: 10px 14px;

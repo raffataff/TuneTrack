@@ -211,6 +211,29 @@ def test_limiter_has_no_overs():
     assert np.abs(out).max() <= 10 ** (-1 / 20) + 1e-6 and gr > 0
 
 
+def test_limiter_holds_the_true_peak_under_the_ceiling():
+    from tunetrack import analysis
+    # a quarter-rate sine sampled off its crests: every sample is 3 dB under the wave's real peak
+    t = np.arange(48000)
+    wave = np.sin(np.pi / 2 * t + np.pi / 4).astype(np.float32)
+    loud = np.stack([wave, wave])
+    assert np.abs(loud).max() < 0.71 and analysis.true_peak(loud) > 0.99
+    noise = (np.random.default_rng(1).standard_normal((2, 48000 * 31)) * 0.4).astype(np.float32)  # over a chunk edge
+    for audio in (loud, noise):
+        out, gr = engine.limiter(audio, 48000, -1.5)
+        assert analysis.db(analysis.true_peak(out)) <= -1.5 + 0.01 and gr > 0
+    quiet = loud * 0.1
+    out, gr = engine.limiter(quiet, 48000, -1.5)
+    assert out is quiet and gr == 0.0
+
+
+def test_true_peak_does_not_ring_at_chunk_edges():
+    from tunetrack import analysis
+    flat = np.full((1, 48000 * 61), 0.5, dtype=np.float32)
+    env = analysis.true_peak_env(flat)
+    assert env[1000:-1000].max() < 0.505  # only the file's own start and end may overshoot
+
+
 def test_wav_loop_chunk(tmp_path):
     import soundfile as sf
     f = tmp_path / "x.wav"

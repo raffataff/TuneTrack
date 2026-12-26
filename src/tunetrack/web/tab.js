@@ -1,7 +1,7 @@
 // The Desk's Tab panel: MIDI parts as guitar (or bass) tab, lined up with the song and following the playhead, so a
 // part can be played or recorded on a real guitar. The fretting is the server's (api.guitar_tab / tab.py); this
-// draws it. Parts come from a clip's or a track's right-click menu, or the panel's own + PART. Picking an audio
-// track with the piano roll in front brings the tab up (that track is where the guitar gets recorded).
+// draws it. Parts come from a clip's or a track's right-click menu, or the panel's own + PART. Picking an
+// empty audio track brings the tab up when a part is on it (that track is where the guitar gets recorded).
 (() => {
   const panel = $("#panel-tab"), bar = $("#tabBar"), wrap = $("#tabWrap"), cv = $("#tabCv"), spacer = $("#tabSpace");
   const TUNINGS = { standard: "Standard E", drop_d: "Drop D", half_down: "E♭ standard", d_standard: "D standard", drop_c: "Drop C",
@@ -234,12 +234,14 @@
     playhead,
     // the "Guitar tab" item for a MIDI clip's or track's right-click menu
     menuItem: (t) => (t && t.kind === "midi" ? [["Guitar tab", () => add(t.id)]] : []),
-    // the picked track changed: an audio track brings the tab up over an empty piano roll, a MIDI track puts it back
+    // the picked track changed: an audio track with nothing on it yet brings the tab up, when a part is on the tab to
+    // play from (there is no waveform to show); any other track puts the editor back
     picked() {
       const t = S.sel.track && S.doc && S.doc.tracks.find((x) => x.id === S.sel.track);
       if (!t || S.sel.tracks.size > 1) return;
-      if (t.kind === "audio" && S.tab === "roll") { show(); T.auto = true; }
-      else if (t.kind === "midi" && S.tab === "tab" && T.auto) { document.querySelector('#tabs button[data-tab="roll"]').click(); T.auto = false; }
+      const empty = t.kind === "audio" && !t.clips.length;
+      if (empty && S.tab === "roll" && chosen().length) { show(); T.auto = true; }
+      else if (!empty && S.tab === "tab" && T.auto) { document.querySelector('#tabs button[data-tab="roll"]').click(); T.auto = false; }
     },
     leftByHand() { T.auto = false; },
   };

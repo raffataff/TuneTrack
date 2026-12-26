@@ -731,7 +731,7 @@ juce::var Session::apply (const juce::var& spec)
 
     struct KeyWant { juce::String track; Graph::Node::Ptr fx; juce::String ref, owner; };
     std::vector<KeyWant> keys;
-    struct Route { juce::String from, to; float db; bool send; int n; };
+    struct Route { juce::String from, to; float db; bool send; int n; bool pre = false, on = true; };
     std::vector<Route> routes;
 
     auto gainNode = [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<GainNode>(); };
@@ -759,7 +759,8 @@ juce::var Session::apply (const juce::var& spec)
         if (auto* sends = t["sends"].getArray())
             for (int i = 0; i < sends->size(); ++i)
                 if (auto* s = (*sends)[i].getArray(); s != nullptr && s->size() >= 2)
-                    routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i });
+                    routes.push_back ({ id, (*s)[0].toString(), (float) (double) (*s)[1], true, i,
+                                        s->size() > 2 && (bool) (*s)[2], flag (t, "on", true) });
     };
 
     auto buildChain = [&] (const juce::String& id, const juce::var& fxList, Graph::Node::Ptr prev) -> Graph::Node::Ptr
@@ -985,14 +986,23 @@ juce::var Session::apply (const juce::var& spec)
         auto p = std::make_shared<FaderParams>();
         p->db = (float) num (m, "db", 0.0);
         static_cast<FaderNode*> (f->node->getProcessor())->publish (p);
+        static_cast<FaderNode*> (f->node->getProcessor())->measure = true;
         master.fader = f->node;
         link (master.tap.get(), f->node.get());
-        link (f->node.get(), outNode.get());
     }
+    // the control room (dim, mono): everything on its way to the speakers passes it
+    auto speakers = outNode;
+    if (auto* mon = take ("master", "monitor", "master/monitor", [] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+                          { return std::make_unique<MonitorNode>(); }))
+    {
+        monitor = speakers = mon->node;
+        link (mon->node.get(), outNode.get());
+    }
+    link (master.fader.get(), speakers.get());
     // the metronome: after the master, never in a file (Transport::click is off outside live playback)
     if (auto* c = take ("master", "click", "master/click", [this] (juce::String&) -> std::unique_ptr<juce::AudioProcessor>
                         { return std::make_unique<ClickNode> (transport); }))
-        link (c->node.get(), outNode.get());
+        link (c->node.get(), speakers.get());
 
     // ---- routing, sends, sidechain keys ----
     for (auto& r : routes)
@@ -1006,8 +1016,8 @@ juce::var Session::apply (const juce::var& spec)
         {
             // past the master, straight to the output (the picture's own sound as a guide: never in a file, and the
             // master's inserts and fader leave it alone). The graph delays it to line up with the master's latency.
-            if (! r.send && outNode != nullptr)
-                link (from.fader.get(), outNode.get());
+            if (! r.send)
+                link (from.fader.get(), speakers.get());
             continue;
         }
         auto target = master.head;
@@ -1019,8 +1029,11 @@ juce::var Session::apply (const juce::var& spec)
             link (from.fader.get(), target.get());
         else if (auto* s = take (r.from, "send|" + r.to, r.from + "/send/" + juce::String (r.n), gainNode))
         {
-            static_cast<GainNode*> (s->node->getProcessor())->gain = std::pow (10.0f, r.db / 20.0f);
-            link (from.fader.get(), s->node.get());
+            auto* g = static_cast<GainNode*> (s->node->getProcessor());
+            g->gain = std::pow (10.0f, r.db / 20.0f);
+            g->pre = r.pre;
+            g->open = r.on;
+            link (r.pre ? from.tap.get() : from.fader.get(), s->node.get());
             link (s->node.get(), target.get());
         }
     }
@@ -1218,6 +1231,28 @@ juce::String Session::mix (const juce::var& changes)
         for (auto& c : *a)
         {
             const auto id = c["id"].toString();
+            if (id == "monitor")
+            {
+                if (monitor == nullptr)
+                    continue;  // nothing loaded yet
+                auto* m = static_cast<MonitorNode*> (monitor->getProcessor());
+                if (c.hasProperty ("db"))   m->gain = std::pow (10.0f, (float) (double) c["db"] / 20.0f);
+                if (c.hasProperty ("mono")) m->mono = (bool) c["mono"];
+                continue;
+            }
+            if (c.hasProperty ("ref"))
+            {
+                // a built-in effect's settings while a knob is dragged ("<owner>/fx/<n>"); the saved edit follows
+                auto* s = findRef (c["ref"].toString());
+                auto* f = s != nullptr && s->node != nullptr ? dynamic_cast<FaustNode*> (s->node->getProcessor()) : nullptr;
+                auto* o = c["params"].getDynamicObject();
+                if (f == nullptr || o == nullptr)
+                    problems << c["ref"].toString() << ": no such built-in effect; ";
+                else
+                    for (auto& kv : o->getProperties())
+                        f->setParam (kv.name.toString(), (float) (double) kv.value);
+                continue;
+            }
             if (c.hasProperty ("to"))
             {
                 // a send's gain node (the routing pass: take (from, "send|" + to) in the session's graph)
@@ -1251,7 +1286,12 @@ juce::String Session::mix (const juce::var& changes)
                 else p->panTrim = pan - p->pan;
             }
             if (c.hasProperty ("on"))
+            {
                 p->on = (bool) c["on"];  // mute / solo: the fader ramps it in or out over one block
+                const auto sends = id + "|send|";
+                for (auto s = slots.lower_bound (sends); s != slots.end() && s->first.startsWith (sends); ++s)
+                    static_cast<GainNode*> (s->second.node->getProcessor())->open = p->on;
+            }
             f->publish (p);
         }
     return problems;
@@ -1328,6 +1368,30 @@ juce::var Session::peaks()
             o->setProperty (juce::Identifier (id), juce::var (lr));
         }
     return juce::var (o);
+}
+
+juce::var Session::reductions()
+{
+    auto* o = new juce::DynamicObject();
+    for (auto& [key, s] : slots)
+        if (auto* f = s.node != nullptr ? dynamic_cast<FaustNode*> (s.node->getProcessor()) : nullptr; f != nullptr && f->reduces)
+            o->setProperty (juce::Identifier (s.ref), std::round (f->reduction.exchange (0.0f) * 10.0f) / 10.0f);
+    return juce::var (o);
+}
+
+juce::var Session::stereo()
+{
+    juce::Array<juce::var> out;
+    auto it = strips.find ("master");
+    if (it == strips.end() || it->second.fader == nullptr)
+        return juce::var (out);
+    auto* f = static_cast<FaderNode*> (it->second.fader->getProcessor());
+    const float ll = f->sumL.exchange (0.0f), rr = f->sumR.exchange (0.0f), lr = f->sumLR.exchange (0.0f);
+    const float n = (float) juce::jmax (1, f->sumN.exchange (0));
+    out.add (std::sqrt (ll / n));
+    out.add (std::sqrt (rr / n));
+    out.add (ll * rr > 1.0e-12f ? juce::jlimit (-1.0f, 1.0f, lr / std::sqrt (ll * rr)) : 0.0f);
+    return juce::var (out);
 }
 
 // ---- plugin windows ------------------------------------------------------------------------------------------

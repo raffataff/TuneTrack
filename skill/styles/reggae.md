@@ -1,6 +1,7 @@
 ---
 title: Reggae, ska, dub
-match: reggae, roots reggae, dub, dub reggae, ska, ska punk, two tone, rocksteady, dancehall, lovers rock, jamaican, jamaica, island, island vibes, beach, caribbean, calypso, soca, steel drum, steel pan
+match: reggae, roots reggae, dub, dub reggae, ska, ska punk, two tone, rocksteady, dancehall, lovers rock, jamaican, jamaica, caribbean, calypso, soca, steel drum, steel pan
+setting: island, island vibes, beach
 about: Space on the beat, chop on the off-beat: a heavy bass melody, a one-drop kick, and echoes that swallow the mix.
 ---
 

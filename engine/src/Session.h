@@ -51,6 +51,8 @@ public:
     juce::String mix (const juce::var& changes);
 
     juce::var peaks();
+    juce::var reductions();  // {ref: dB} of each built-in compressor, gate and limiter, the most since the last look
+    juce::var stereo();      // [left rms, right rms, correlation -1..1] of the mix since the last look
     void resetBuiltIns();  // clear the state of every built-in synth, effect and SFZ instrument (not the hosted plugins)
     int latency() const { return totalLatency; }
 
@@ -145,7 +147,7 @@ private:
     Transport& transport;
     juce::AudioPluginFormatManager formats;
     std::map<juce::String, std::unique_ptr<juce::OwnedArray<juce::PluginDescription>>> typeCache;
-    Graph::Node::Ptr outNode;
+    Graph::Node::Ptr outNode, monitor;
     std::map<juce::String, Slot> slots, next;
     std::map<juce::String, int> seen;
     std::map<juce::String, Strip> strips;

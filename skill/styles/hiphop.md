@@ -1,6 +1,7 @@
 ---
 title: Hip hop
-match: hip hop, hip-hop, hiphop, rap, trap, dark trap, drill, boom bap, boombap, phonk, grime, instrumental hip hop, g-funk, west coast, east coast, cloud rap, 808
+match: hip hop, hip-hop, hiphop, rap, trap, dark trap, drill, boom bap, boombap, phonk, grime, instrumental hip hop, g-funk, cloud rap
+setting: west coast, east coast, 808
 about: The beat is the song: a hard kick and snare, an 808 or a fat bass, one memorable loop, room left for a voice.
 ---
 
@@ -17,7 +18,8 @@ about: The beat is the song: a hard kick and snare, an 808 or a fat bass, one me
 - Short loops: 2-4 chords over 4 bars, often minor: i-bVI, i-iv, i-bVII-bVI-V (harmonic minor for trap and drill),
   maj7 and min9 for boom bap and g-funk. A single minor riff on bells or piano can be the whole song (trap).
 - The loop motif is 1-2 bars, catchy and a little dark or soulful; repeat it, change one note on the 4th pass.
-- The 808 is a melody: it follows the roots but slides (cc("bend") or legato glides) into the next note, on its
+- The 808 is a melody: it follows the roots but slides (cc("bend"), up to two semitones on a drum: 808 or a built-in synth)
+  into the next note, on its
   own rhythm with the kick. Keep it in E1-A2.
 - Hooks: short call-and-response phrases, rhythmic, a narrow range; leave the verse sections melodically sparse.
 
@@ -38,7 +40,7 @@ about: The beat is the song: a hard kick and snare, an 808 or a fat bass, one me
 - Kick and 808 never collide unless they hit together on purpose; the 808 often replaces the kick on its notes.
 
 ## sound
-- A drum machine or sampled hip hop kit: [drums] works for trap and 808 styles; a sampled kit for boom bap. An 808
+- A drum machine or sampled hip hop kit: kit:boom-bap, trap, drill, phonk, rnb or 808. An 808
   or [sub_bass] with some drive ([saturator]) so it reads on small speakers.
 - The loop: sampled piano, [epiano], strings, choir, [bell] or a dark pluck; a [lead] or whistle-like sine for
   g-funk. Dusty, filtered sounds suit boom bap; clean and dark suit trap.
