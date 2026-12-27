@@ -135,6 +135,10 @@ core but one, at most 8).
   on the round before; after `TT_PROBE_MS` (15000) the render goes ahead and `unready` names the rest ("made no
   sound" or "still getting louder"). This runs after the fixed settle wait (2 s + 0.4 s per plugin given a state,
   `TT_SETTLE_MS` / `TT_SETTLE_EACH_MS`), which parameter overrides still need. `"probe": false` skips it.
+- **Quiet before a render.** Some plugins keep their voices and tails through a reset (Surge XT does), so the probe's
+  note, or the end of the render before, would ring into bar 1. Each render first runs the session stopped, sends the
+  instruments of strips that still sound "all sound off", and starts once every strip is under -90 dBFS before its
+  fader. What does not die down for 4 s (a hum) is left alone, and `TT_QUIET_MS` (60000, of song time) is the most.
 
 ## Offline rendering
 

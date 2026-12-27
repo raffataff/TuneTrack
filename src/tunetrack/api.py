@@ -147,7 +147,7 @@ class _Edit:
 # ---- parsing helpers ------------------------------------------------------------------------------------------
 
 def parse_device(spec, instrument: bool = True) -> Device | None:
-    """'synth:pad' | 'kit:<drum kit>' | 'drum:<sound>' | 'patch:<id>' | 'vst3:<plugin>' | 'sfz:<path>' | 'builtin:reverb' | 'eq:ssl' | dict | None."""
+    """'synth:pad' | 'kit:<drum kit>' | 'drum:<sound>' | 'patch:<id>' | 'vst3:<plugin>' | 'sfz:<path>' | 'preset:<as sounds() gives it>' (saved as a patch) | 'builtin:reverb' | 'eq:ssl' | dict | None."""
     if spec in (None, "", "none"):
         return None
     if isinstance(spec, Device):
@@ -181,6 +181,10 @@ def parse_device(spec, instrument: bool = True) -> Device | None:
     if kind == "patch":
         meta = plugins.get_patch(name)
         return Device("vst3", meta["plugin"], patch=name)
+    if kind == "preset":
+        from . import sounds
+        meta = sounds.keep_preset(f"preset:{name}")
+        return Device("vst3", meta["plugin"], patch=meta["id"])
     if kind in ("fx", "effect"):
         kind = "builtin"
     if kind == "eq" and not instrument:  # eq:ssl / eq:nova / eq:builtin - the EQ on a chosen engine
@@ -2406,6 +2410,32 @@ def synths_list(old: bool = False) -> dict:
     return synths.catalog(bool(old))
 
 
+# ---- finding a sound by what it sounds like (sounds.py) ----
+
+def sounds_find(want: str = "", like: str | None = None, beside: list | None = None, together: int | None = None,
+                plays: str | None = None, source: str | None = None, favourites: bool = False, count: int = 8) -> dict:
+    from . import sounds
+    return sounds.find(want or "", like, beside, together, plays, source, bool(favourites), count)
+
+
+def sounds_scan(action: str = "state") -> dict:
+    """action: state | start | stop. The scan runs in the background, in its own process."""
+    from . import sounds
+    if action not in ("state", "start", "stop"):
+        raise ValueError("action: state, start or stop")
+    return {"state": sounds.scan_state, "start": sounds.scan_start, "stop": sounds.scan_stop}[action]()
+
+
+def sounds_favourite(sound: str, on: bool = True) -> dict:
+    from . import sounds
+    return sounds.favourite(sound, bool(on))
+
+
+def sounds_about(sound: str) -> dict:
+    from . import sounds
+    return sounds.about(sound)
+
+
 # ---- drum kits (drumkits.py) ----
 
 def drum_kits(kit: str | None = None, piece: str | None = None, track: str | None = None, save: str | None = None,
@@ -2491,7 +2521,12 @@ def audition(instrument, phrase: str = "auto", out: str | None = None, tempo: fl
     phrase: auto | chords | melody | bass | drums | any TTN text. Returns level/brightness stats and the file."""
     import numpy as np
     import soundfile as sf
-    dev = parse_device(instrument)
+    if isinstance(instrument, str) and instrument.startswith("preset:"):  # only listened to: no patch is made of it
+        from . import sounds
+        dev, label = sounds.preset_device(instrument), instrument
+    else:
+        dev = parse_device(instrument)
+        label = dev.label()
     tmp = config.HOME / "audition"
     if tmp.exists():
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2526,13 +2561,13 @@ def audition(instrument, phrase: str = "auto", out: str | None = None, tempo: fl
     r = engine.Renderer(p)
     rep = r.run()
     mix = r.master
-    res = {"instrument": dev.label(), "phrase": phrase, **analysis.stem_stats(mix), "warnings": rep["warnings"]}
+    res = {"instrument": label, "phrase": phrase, **analysis.stem_stats(mix), "warnings": rep["warnings"]}
     res["silent"] = float(np.abs(mix).max(initial=0)) < 1e-4
     if not res["silent"]:
         from scipy.signal import welch
         f, pw = welch(mix.mean(axis=0), p.sample_rate, nperseg=4096)
         res["brightness_hz"] = int((f * pw).sum() / max(pw.sum(), 1e-12))
-    dest = Path(out) if out else config.HOME / "auditions" / f"{plugins.slug(dev.label())}.wav"
+    dest = Path(out) if out else config.HOME / "auditions" / f"{plugins.slug(label)}.wav"
     dest.parent.mkdir(parents=True, exist_ok=True)
     peak = float(np.abs(mix).max(initial=0))
     sf.write(str(dest), (mix / max(peak, 1e-9) * 0.89 if peak > 0.89 else mix).T, p.sample_rate, subtype="PCM_24")
@@ -2601,7 +2636,7 @@ def _delivery(p: Project, r, rep: dict) -> dict:
                    "last>:1\") and render(loop=\"auto\")")
     playing = engine.soloed_sources(p)
     pre = getattr(r, "pre", {}) or {}
-    for t in p.tracks:
+    for t in getattr(r, "p", p).tracks:  # in a loop export, only what the loop plays
         if t.kind == "midi" and not t.mute and t.id in playing and any(c.notes for c in t.clips if not c.muted):
             a = pre.get(t.id)
             if a is None or float(np.abs(a).max(initial=0)) < 1e-4:

@@ -1222,6 +1222,55 @@ juce::StringArray Session::giveUpProbes()
     return out;
 }
 
+// ---- quiet before a render -------------------------------------------------------------------------------------
+
+void Session::listen()
+{
+    for (auto& [id, s] : strips)
+        if (s.fader != nullptr)
+        {
+            auto* f = static_cast<FaderNode*> (s.fader->getProcessor());
+            f->listening = true;
+            f->heard = 0.0f;
+            f->lowest = std::numeric_limits<float>::max();
+            f->stuck = 0;
+        }
+}
+
+bool Session::ringing()
+{
+    bool any = false;
+    for (auto& [id, s] : strips)
+    {
+        if (s.fader == nullptr)
+            continue;
+        auto* f = static_cast<FaderNode*> (s.fader->getProcessor());
+        const float now = std::exchange (f->heard, 0.0f);
+        if (now < 3.0e-5f)  // -90 dBFS
+            continue;
+        if (now < f->lowest * 0.99f)
+        {
+            f->lowest = now;
+            f->stuck = 0;
+        }
+        else if (++f->stuck >= 16)
+            continue;  // it sounds by itself (hum, noise): waiting does not help
+        trace ("still ringing: " + id + " " + juce::String (juce::Decibels::gainToDecibels (now), 1) + " dB");
+        for (auto& w : probeWants)
+            if (w.ref == id + "/inst")
+                static_cast<MidiSourceNode*> (w.midi->getProcessor())->hush();
+        any = true;
+    }
+    return any;
+}
+
+void Session::listened()
+{
+    for (auto& [id, s] : strips)
+        if (s.fader != nullptr)
+            static_cast<FaderNode*> (s.fader->getProcessor())->listening = false;
+}
+
 // ---- mix: faders, pans and sends moved now, without a reload ---------------------------------------------------
 
 juce::String Session::mix (const juce::var& changes)

@@ -36,7 +36,8 @@ CALLABLE = {
     "audition", "automation", "cleanup", "clip_create", "clip_edit", "clip_set", "comp",
     "drum_catalog", "drum_delete", "drum_layout", "drum_save", "fx_add", "fx_move", "fx_remove", "fx_update",
     "guitar_tab", "harmony", "hits", "library_status", "markers", "mix_copy", "mix_scene", "patch_capture", "picture", "plugin_params", "preview", "project_list",
-    "project_new", "project_open", "project_set", "redo", "reference", "render", "reveal", "sfz_list", "synths_list", "tempo_fit",
+    "project_new", "project_open", "project_set", "redo", "reference", "render", "reveal", "sfz_list", "sounds_about", "sounds_favourite",
+    "sounds_find", "sounds_scan", "synths_list", "tempo_fit",
     "track_add", "track_duplicate", "track_move", "track_remove", "track_update", "undo",
 }
 

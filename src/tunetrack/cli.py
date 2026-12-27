@@ -80,6 +80,13 @@ def main(argv: list[str] | None = None) -> None:
     lv.add_argument("--window", help="also open a plugin's window: <track name>/inst or <track name>/fx/<n>")
     lv.add_argument("--null-test", action="store_true",
                     help="no playback: render with both engines and report how far apart they are")
+    so = sub.add_parser("sounds", help="`sounds scan`: play and measure every sound, so it can be found by how it sounds "
+                                       "(Ctrl+C or `sounds stop` ends it, what is done is kept); `sounds find \"dark wide pad\"`")
+    so.add_argument("action", choices=["scan", "stop", "state", "find"])
+    so.add_argument("want", nargs="?", default="")
+    so.add_argument("--like")
+    so.add_argument("--only", choices=["patch", "sfz", "synth", "preset"])
+    so.add_argument("--limit", type=int)
     sub.add_parser("install-claude", help="install the TuneTrack skill and register the MCP server with Claude Code")
     a = ap.parse_args(argv)
 
@@ -128,6 +135,14 @@ def main(argv: list[str] | None = None) -> None:
         _print(api.render(a.project, a.out, a.format, a.bits, a.loop, not a.no_normalize, a.stems, a.layers, a.midi))
     elif a.cmd == "live":
         _live(a)
+    elif a.cmd == "sounds":
+        from . import sounds
+        if a.action == "scan":
+            sounds.lower_priority()
+            _print(sounds.scan(a.only, a.limit, progress=print))
+        else:
+            _print({"stop": sounds.scan_stop, "state": sounds.scan_state}[a.action]() if a.action != "find"
+                   else sounds.find(a.want, a.like, source=a.only))
     elif a.cmd == "capture":
         tags = [t.strip() for t in a.tags.split(",") if t.strip()]
         print(f"Opening {a.plugin}... pick a sound, then close the plugin window.")

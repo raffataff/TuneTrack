@@ -701,6 +701,13 @@ body.mmGrab, body.mmGrab * { user-select: none; -webkit-user-select: none; }
 .gT { display: flex; gap: 4px; align-items: center; }
 .gT em, .gDt em { font: normal 10px var(--mono); color: var(--muted); border: 1px solid var(--line2); padding: 0 4px; border-radius: 3px; white-space: nowrap; }
 .gB { font-size: 11px; color: var(--dim); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.gRow .gSay { grid-column: 1 / -1; margin-top: -4px; font: 11px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gStar { font-style: normal; color: var(--amber); }
+.gScan { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 7px 14px; font-size: 12px; color: var(--muted); border-bottom: 1px solid #000; }
+.gScan.like { color: var(--ink2); }
+.gScan.like b { color: var(--ink); font-weight: 600; }
+.gHint.in { padding: 4px 14px; }
+.gDa.gSaid { font: 11.5px/1.5 var(--mono); color: var(--muted); }
 .gDetail { border-top: 1px solid #000; padding: 12px 14px; min-height: 96px; }
 .gDn { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .gDn b { font-size: 15px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }

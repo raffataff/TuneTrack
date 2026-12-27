@@ -249,7 +249,10 @@ SOUND = """Craft: the right instrument for the part.
   styles start here; acoustic styles prefer a sampled kit when one is installed.
 - Every part is written before you choose: choose against what it plays (range, short fast notes or long lines,
   how loud and how soft).
-  Shortlist by tag and name, then audition([...]) the shortlist in one call (up to 12; phrase="melody", "bass",
+  Shortlist with sounds(): by how it sounds ("dark wide slowly moving pad, long tail"), like= an id with what should
+  differ, beside= the ids it has to leave room for, plays= the notes it needs; plugin presets nobody imported are in
+  it ("preset:..." works as an instrument). When nothing is measured yet, by tag and name. Never start a scan or
+  star a favourite yourself. Then audition([...]) the shortlist in one call (up to 12; phrase="melody", "bass",
   "chords", "drums" or the part's own notes in TTN). One sfz_list and sfz_info only for the finalists: range,
   keyswitches, the CCs it answers to.
 - A patch with dynamics_cc takes its loudness from that CC, not from velocity: when you choose one for a part

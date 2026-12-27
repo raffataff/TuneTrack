@@ -127,6 +127,14 @@ a Sidechain picker on each effect.
   a patch per instrument/articulation you want agents to use.
 - **Surge XT** (free, open source, surge-synthesizer.github.io): a deep synth for electronic music. Capture patches from its preset browser.
 - **Dexed** (free FM synth): DX7 sounds.
+- **Find by sound**: `tunetrack sounds scan` (or MEASURE in the gear drawer, or `sounds(scan="start")` for an agent) plays every
+  pitched sound you have once, silently and in the background, and keeps what it measured: how dark or bright, airy, wide and
+  deep it is, how it moves, fades in and rings out, and the notes it reaches. That includes the presets in Surge XT's own
+  folders that nobody has imported. Then search in words, `tunetrack sounds find "dark wide slowly moving pad, long tail"`, ask
+  for more like one you have, or for a set that keeps out of each other's way. In the drawer: FIND BY SOUND, MORE LIKE THIS,
+  and ★ for favourites, which later searches lean towards. The first scan takes about an hour for 3,000 sounds; it can be
+  stopped and carried on, and later ones measure only what is new. Other plugins' `.fxp` folders: `preset_dirs` in
+  `library/config.json` (`{"<plugin>": ["<folder>"]}`).
 - Free **SFZ** libraries: drop them into `library/instruments/` and they're found automatically (`sfz_list`).
   - VSCO 2 Community Edition (CC0 chamber orchestra, github.com/sgossner/VSCO-2-CE)
   - Virtual Playing Orchestra (virtualplaying.com), Sonatina Symphonic Orchestra
@@ -196,7 +204,10 @@ can watch an agent work and take over at any point.
 
 `render(out="C:/Game/Audio/Music/menu.ogg")` (or Export... in the editor):
 
-- **Loop region set**: tails after the loop end are folded into the loop start, so the file loops seamlessly. With an intro before the loop,
+- **Loop region set**: tails after the loop end are folded into the loop start, so the file loops seamlessly. The region can sit in the
+  middle of a song: whatever starts after the loop end is left out, and automation holds the value it has there. Notes that cross the
+  end by up to a bar ring on over the start, and longer ones (a drone) are let go there; audio clips of up to 8 s (a crash) ring on, and
+  longer ones are cut there. With an intro before the loop,
   you get an intro+loop file whose loop points are in a `smpl` chunk (WAV) and a `.loop.json` sidecar (samples and seconds:
   Godot `loop_offset`, Unity scheduling, FMOD/Wwise markers).
 - Loudness normalised to the project's `target_lufs` (default -16), brick-wall limited to `ceiling_db`.
@@ -414,7 +425,7 @@ from. `record_offset_ms` in `library/config.json` corrects an interface that rep
 
 ## For agents
 
-83 MCP tools (`tunetrack mcp`), the same operations as `tunetrack call <fn> '<json>'` (list them with `tunetrack functions`).
+89 MCP tools (`tunetrack mcp`), the same operations as `tunetrack call <fn> '<json>'` (list them with `tunetrack functions`).
 The 22 that only look (`project_info`, `score`, `listen`, `audition`...) say so with `readOnlyHint`, so a client can call them
 without asking you. A tool that changes something with one of its arguments, such as `harmony` or `markers`, isn't among them.
 The skill (`skill/SKILL.md`) is the composition playbook: understanding the project, forms per cue type, melody/harmony/bass/
