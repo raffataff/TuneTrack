@@ -253,14 +253,12 @@ def _modules() -> list:
 
 
 def install_claude() -> None:
-    """Copy skill/SKILL.md to ~/.claude/skills/tunetrack and register the MCP server at user scope."""
+    """Copy skill/ (SKILL.md and the genre guides) to ~/.claude/skills/tunetrack and register the MCP server at user scope."""
     import shutil
     import subprocess
     from pathlib import Path
     dest = Path.home() / ".claude" / "skills" / "tunetrack"
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in (config.ROOT / "skill").iterdir():
-        shutil.copy2(f, dest / f.name)
+    shutil.copytree(config.ROOT / "skill", dest, dirs_exist_ok=True)
     print(f"skill installed: {dest}")
     exe = Path(sys.executable).parent / ("tunetrack-mcp.exe" if sys.platform == "win32" else "tunetrack-mcp")
     claude = shutil.which("claude")
