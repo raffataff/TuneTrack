@@ -239,6 +239,9 @@ public:
         probing = true;
     }
 
+    // Cut off whatever still sounds (Session::ringing), at the next block. Offline only, as the probe.
+    void hush() { hushing = true; }
+
     // The MIDI keyboard plays this strip's instrument (an armed track), on the instrument's channel.
     std::atomic<bool> thru { false };
     std::atomic<int> thruChannel { 1 };
@@ -247,6 +250,17 @@ public:
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer& midi) override
     {
         midi.clear();
+        if (hushing)
+        {
+            for (int ch = 1; ch <= 16; ++ch)
+                if (ch == probe.channel || (used & (1u << (ch - 1))) != 0)
+                {
+                    midi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+                    midi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+                    midi.addEvent (juce::MidiMessage::allSoundOff (ch), 0);
+                }
+            hushing = false;
+        }
         sequence (midi);
         if (! probing)
             keyboard (midi);
@@ -400,7 +414,7 @@ private:
     int64 expected = -1;
     bool wasPlaying = false;
     struct Probe { int channel = 1, note = 60, velocity = 100; int64 left = 0; bool started = false; } probe;
-    bool probing = false;
+    bool probing = false, hushing = false;
 };
 
 // ---- Meter: passes audio through; measures it while the ready probe runs --------------------------------------
@@ -648,6 +662,12 @@ public:
     int64 tapSkip = 0, tapLeft = 0;
     float tapPeak = 0.0f;
 
+    // Is the strip still sounding with nothing playing (Session::ringing)? Offline, message thread: the peak that
+    // arrived here since it was last asked, the lowest so far, and how many times it has not gone lower since.
+    bool listening = false;
+    float heard = 0.0f, lowest = 0.0f;
+    int stuck = 0;
+
     void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
         const FaderParams* p = params.get();
@@ -666,6 +686,8 @@ public:
         }
         if (dirty > 0)
             bad.fetch_add (dirty, std::memory_order_relaxed);
+        if (listening)
+            heard = juce::jmax (heard, buf.getMagnitude (0, n));
         if (tap != nullptr && tapLeft > 0)
         {
             const int from = (int) juce::jmin<int64> (tapSkip, n);

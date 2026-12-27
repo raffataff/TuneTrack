@@ -2601,7 +2601,7 @@ def _delivery(p: Project, r, rep: dict) -> dict:
                    "last>:1\") and render(loop=\"auto\")")
     playing = engine.soloed_sources(p)
     pre = getattr(r, "pre", {}) or {}
-    for t in p.tracks:
+    for t in getattr(r, "p", p).tracks:  # in a loop export, only what the loop plays
         if t.kind == "midi" and not t.mute and t.id in playing and any(c.notes for c in t.clips if not c.muted):
             a = pre.get(t.id)
             if a is None or float(np.abs(a).max(initial=0)) < 1e-4:

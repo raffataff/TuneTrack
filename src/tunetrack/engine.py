@@ -2,6 +2,7 @@
 sends, buses), master chain, loudness normalisation, limiting, seamless loops, stems and layer exports."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -621,6 +622,79 @@ def loop_wrap(audio: np.ndarray, ls: int, le: int, keep_intro: bool) -> np.ndarr
     return body
 
 
+LOOP_RING = 8.0  # an audio clip this short (seconds) rings on over the loop end like a note: a crash, a hit
+LOOP_CUT = 0.01  # seconds a longer one takes to fade out once it is cut there
+
+
+def _lane_until(pts: list, end: float) -> list:
+    """Automation points up to `end`, where the lane keeps the value it has there."""
+    pts = sorted(pts, key=lambda q: q[0])
+    kept = [q for q in pts if q[0] < end - 1e-6]
+    if len(kept) == len(pts):
+        return pts
+    b1, v1 = pts[len(kept)]
+    if not kept:
+        return [[end, v1]]
+    b0, v0 = kept[-1]
+    if isinstance(v0, str) or isinstance(v1, str):  # a setting a plugin shows as text holds until the next one
+        return kept
+    return kept + [[end, v0 + (v1 - v0) * (end - b0) / (b1 - b0)]]
+
+
+def _cc_until(lane: str, pts: list, end: float, bar: float) -> list:
+    """A clip's CC or bend points before `end`. A pedal still down there comes up where it was going to, a bar
+    later at most."""
+    pts = sorted(pts, key=lambda q: q[0])
+    kept = [q for q in pts if q[0] < end - 1e-6]
+    if lane in ("64", "66") and kept and kept[-1][1] >= 64:
+        up = next((q for q in pts[len(kept):] if q[1] < 64), None)
+        if up:
+            kept.append([min(up[0], end + bar), up[1]])
+    return kept
+
+
+def loop_part(p: Project) -> Project:
+    """The project as its loop plays it: what starts at or after the loop end is left out and automation holds the
+    value it has there, so only the loop's own tails are folded back onto its start (loop_wrap). Notes that cross
+    the end by up to a bar ring on, with their track's controllers and automation, and longer ones are let go there;
+    short audio clips ring on too, and longer ones are cut there. Returns `p` itself when nothing comes after the loop."""
+    if not p.loop:
+        return p
+    q = copy.deepcopy(p)
+    le, eps = float(p.loop["end"]), 1e-6
+    q.tempo_changes = [c for c in q.tempo_changes if c[0] < le - eps]
+    tm = q.tempo_map()
+
+    def hold(lanes: dict, end: float) -> None:
+        for name, pts in lanes.items():
+            if any(b > end + eps for b, _ in pts):
+                lanes[name] = _lane_until(pts, end)
+
+    for t in q.tracks:
+        until = le  # where the last note that starts in the loop ends
+        t.clips = [c for c in t.clips if c.start < le - eps]
+        for c in t.clips:
+            if c.kind == "midi":
+                c.notes = [n for n in c.notes if c.start + n.start < le - eps]
+                for n in c.notes:
+                    if c.start + n.end > le + p.beats_per_bar + eps:  # a drone under the whole song
+                        n.dur = le - c.start - n.start
+                until = max([until] + [c.start + n.end for n in c.notes if n.start < c.length and not c.muted])
+            elif c.end > le + eps and tm.sec(c.end) - tm.sec(c.start) > LOOP_RING:
+                c.length, c.fade_out = tm.beat(tm.sec(le) + LOOP_CUT) - c.start, LOOP_CUT
+        for c in t.clips:
+            c.cc = {k: _cc_until(k, pts, until - c.start, p.beats_per_bar) for k, pts in c.cc.items()}
+        for lanes in [t.automation] + [d.automation for d in (t.instrument, *t.fx) if d is not None]:
+            hold(lanes, until)
+    for d in q.master.get("fx", []):
+        if isinstance(d, Device):
+            hold(d.automation, le)
+    if p.end <= le + eps and q.to_json() == p.to_json():
+        return p
+    q.length = le
+    return q
+
+
 # ---- main render --------------------------------------------------------------------------------------------
 
 @contextmanager
@@ -651,6 +725,7 @@ def _cache_entry(out: Path):
 class Renderer:
     def __init__(self, p: Project, progress=None, backend: str | None = None):
         self.p = p
+        self.song = p  # the whole project, when `p` is only its loop (loop_part)
         self.sr = p.sample_rate
         self.tm = p.tempo_map()
         self.progress = progress or (lambda msg: None)
@@ -1408,7 +1483,7 @@ class Renderer:
         if part_gr:
             rep["stem_limiter_reduction_db"] = part_gr
         if midi:
-            files.append(export_midi(p, out_dir / f"{base}.mid"))
+            files.append(export_midi(self.song, out_dir / f"{base}.mid"))
         rep["files"] = files
         # what was written, so a delivery spec ("48 kHz stereo WAV") can be checked from the report: a Producer
         # that could not see this held a finished cue back and asked the user to inspect the file
@@ -1559,7 +1634,8 @@ def export_midi(p: Project, path: Path) -> str:
 def render_project(p: Project, out: str | None = None, fmt: str = "wav", bits: int = 24, loop: str = "auto",
                    normalize: bool = True, stems: bool = False, layers: bool = False, midi: bool = False,
                    progress=None) -> dict:
-    r = Renderer(p, progress)
+    r = Renderer(loop_part(p) if loop != "off" else p, progress)
+    r.song = p
     r.run()
     if out:
         o = Path(out)

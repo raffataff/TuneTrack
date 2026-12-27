@@ -240,6 +240,37 @@ ENGINE_RUNS =pytest.mark.skipif(not live.engine_runs(),
                                  reason="the live engine is not built, or Windows will not start it (engine/README.md)")
 
 
+SURGE = Path(__file__).resolve().parents[1] / "library" / "vst3" / "Surge Synth Team" / "Surge XT.vst3"
+SURGE_STATE = Path(__file__).resolve().parents[1] / "library" / "patches" / "surge-xt-harmonics-1.state"
+
+
+@ENGINE_RUNS
+@pytest.mark.skipif(not (SURGE.exists() and SURGE_STATE.exists()), reason="Surge XT and its Harmonics 1 patch")
+def test_the_ready_probes_note_does_not_ring_into_the_render(tmp_path):
+    """Surge XT keeps its voices through a reset: its long bell, played by the probe, was still heard in bar 1 of a
+    track whose first note comes later. The same goes for the end of the render before, on an engine used again."""
+    import soundfile as sf
+    sr, n, first = 48000, 48000 * 6, 48000 * 4
+    spec = {"sr": sr, "block": 512, "ts": [4, 4], "end": n, "tempo": [[0, 0.0, 70.0]], "loop": None,
+            "tracks": [{"id": "t1", "name": "Drips", "kind": "midi", "on": False, "out": "master", "sends": [],
+                        "db": 0.0, "pan": 0.0, "vol_auto": [], "pan_auto": [], "fx": [],
+                        "source": {"type": "vst3", "path": str(SURGE), "shell": None, "state": str(SURGE_STATE),
+                                   "params": {}, "name": "Surge XT",
+                                   "events": [first, 0x90, 84, 100, n - 4800, 0x80, 84, 0]}}],
+            "master": {"db": 0.0, "fx": []}}
+    eng = live.Engine(no_device=True)
+    try:
+        eng.load_spec(spec, tmp_path / "spec.json")
+        for name in ("first.wav", "again.wav"):
+            res = eng.render(None, n, retries=0, taps={"t1": str(tmp_path / name)})
+            assert not res.get("unready") and not res.get("silent"), res
+            audio, _ = sf.read(str(tmp_path / name), dtype="float32", always_2d=True)
+            assert np.abs(audio[first:]).max() > 0.01, name  # the note itself
+            assert np.abs(audio[:first]).max() < 1e-4, name  # nothing before it
+    finally:
+        eng.close()
+
+
 def _per_sample(monkeypatch, on: bool) -> None:
     from tunetrack import config
     real = config.load_config

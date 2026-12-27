@@ -196,7 +196,10 @@ can watch an agent work and take over at any point.
 
 `render(out="C:/Game/Audio/Music/menu.ogg")` (or Export... in the editor):
 
-- **Loop region set**: tails after the loop end are folded into the loop start, so the file loops seamlessly. With an intro before the loop,
+- **Loop region set**: tails after the loop end are folded into the loop start, so the file loops seamlessly. The region can sit in the
+  middle of a song: whatever starts after the loop end is left out, and automation holds the value it has there. Notes that cross the
+  end by up to a bar ring on over the start, and longer ones (a drone) are let go there; audio clips of up to 8 s (a crash) ring on, and
+  longer ones are cut there. With an intro before the loop,
   you get an intro+loop file whose loop points are in a `smpl` chunk (WAV) and a `.loop.json` sidecar (samples and seconds:
   Godot `loop_offset`, Unity scheduling, FMOD/Wwise markers).
 - Loudness normalised to the project's `target_lufs` (default -16), brick-wall limited to `ceiling_db`.

@@ -554,8 +554,25 @@ public:
         transport.seekRequest = 0;
         renderBlock (block);        // sources release whatever was sounding
         session.graph.reset();      // tails, voices and delay lines cleared: the same render every time
-        for (int i = 0; i < (int) (0.25 * sr) / block + 1; ++i)  // let instruments apply their loaded patch
-            renderBlock (block);
+        const auto preRoll = [&]  // lets instruments apply their loaded patch
+        {
+            for (int i = 0; i < (int) (0.25 * sr) / block + 1; ++i)
+                renderBlock (block);
+        };
+        // Some plugins keep their voices and tails through a reset (Surge XT does): the ready probe's note, or the
+        // end of the render before, would ring into this one. They are cut off and heard out first.
+        const int most = envMs ("TT_QUIET_MS", "60000") / 250;
+        int rounds = 0;
+        session.listen();
+        for (preRoll(); session.ringing() && rounds < most; ++rounds)
+            preRoll();
+        session.listened();
+        if (rounds > 0)
+        {
+            session.graph.reset();  // the effects and buses heard it too
+            preRoll();
+            trace ("render: quiet after " + juce::String (rounds * 0.25, 2) + " s");
+        }
         session.resetBuiltIns();  // their LFOs and clocks ran through the pre-roll; offline they start at zero
         transport.seekRequest = 0;
         transport.playing = true;

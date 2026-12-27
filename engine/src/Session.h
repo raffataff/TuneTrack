@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <set>
+#include <utility>
 
 namespace tt
 {
@@ -67,6 +68,13 @@ public:
     int probeBegin (juce::int64 length);
     int probeEnd();
     juce::StringArray giveUpProbes();
+
+    // Is anything still sounding with nothing playing? Offline only. listen() starts it; the caller runs the graph,
+    // stopped, for a while; ringing() cuts off the instruments of the strips still heard and says whether there were
+    // any (false too once what is left has not died down for 16 looks: it hums by itself); listened() ends it.
+    void listen();
+    bool ringing();
+    void listened();
 
     // Write strips' audio before the fader ({strip id: wav path}) during the next offline render, `length` samples
     // from song position 0. closeTaps finishes the files and returns {strip id: peak}.
