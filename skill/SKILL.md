@@ -44,6 +44,12 @@ Before writing a note, find out what the music is for:
 - If the palette the brief needs is missing (for example orchestral strings with no string patch or SFZ), say so plainly and
   offer: (a) the user captures patches (`patch_capture` opens the plugin window; only while they're at the computer), (b) installing
   a free library (README lists some), or (c) a stylised synth version. Don't pass a synth off as an orchestra.
+- `sounds("very dark, wide, slowly moving pad, long tail")` finds instruments by how they measured, unimported plugin
+  presets included (their `preset:...` id works as an instrument). `like="<id>"` with words for what should differ ("airier");
+  `beside=["<bass id>"]` for what it must leave room for; `together=5` for textures that don't mask each other; `plays="C2-G4"`.
+  Start here for pads, textures and synth parts, then audition the finalists. When it says sounds are not measured yet,
+  offer the user a scan (`sounds(scan="start")`: background, about an hour the first time, then only what is new). `favourite=`
+  only when the user says they like a sound; favourites lead later searches.
 - `audition("patch:<id>")` checks an instrument makes sound and reports its brightness. `sfz_info` shows range and keyswitches.
 - Patches with `dynamics_cc` (1 or 11) get their loudness from that CC, not from velocity: always write `cc()` curves for them.
 

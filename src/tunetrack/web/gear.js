@@ -3,10 +3,14 @@
 // (on the live engine when LIVE is on: a loop in the project's key and tempo that your keyboards play too;
 // otherwise a short render); USE puts it to work (an instrument on a track or a new one, an effect as an insert or
 // on a new bus), in whatever the Desk shows. FOLDERS lists what TuneTrack watches, failed scans and RETRY.
+// FIND BY SOUND searches by how things sound (sounds.py measured them): words, or "more like this"; stars are favourites.
 // gear.py is the server's side; app.js gives S, api, act, menu, toast, liveMode and liveES.
 "use strict";
 (() => {
-  const SRC = { kit: "DRUM KITS", patch: "SOUNDS", vst3: "PLUG-INS", sfz: "SFZ", synth: "BUILT-IN", builtin: "BUILT-IN" };
+  const SRC = { kit: "DRUM KITS", patch: "SOUNDS", vst3: "PLUG-INS", sfz: "SFZ", synth: "BUILT-IN", builtin: "BUILT-IN", preset: "PRESET" };
+  // the words offered as keys when searching by sound; any others can be typed (sounds.py knows more)
+  const SAY = ["dark", "bright", "warm", "airy", "pure", "wide", "slowly moving", "still", "pulsing", "shimmering", "slow attack", "plucky",
+    "long tail", "short tail", "deep", "room for bass"];
   const SRC_TIP = { kit: "TuneTrack's drum kits: every piece can be swapped", patch: "Saved plugin sounds (patches)", vst3: "VST3 plug-ins", sfz: "SFZ sample instruments",
     synth: "TuneTrack's own synths and effects", builtin: "TuneTrack's own synths and effects" };
   // GROUP BY: MAKER (one group per company) or TYPE (what it does); gear.py gives each item its maker and type.
@@ -20,6 +24,7 @@
   const G = {
     open: false, items: null, watch: null, loading: false, q: "", kind: "", src: "", sel: null, tab: "list",
     phrase: "auto", fold: new Map(), playing: null, busy: null, audio: null, mark: null, timer: 0,
+    how: "name", say: "", like: null, hits: null, hitsNote: "", finding: 0, faveOnly: false, scan: null, scanTimer: 0, extra: new Map(), told: new Map(),
   };
   // the group-by follows the kind filter (EFFECTS -> TYPE, else MAKER) until you flip it; your pick is kept per filter
   let byPick = {};
@@ -40,13 +45,19 @@
     </div>
     <div class="gPane" data-pane="list">
       <div class="gTools">
+        <div class="gChips" role="group" aria-label="Find by">
+          <span class="gBy">FIND BY</span><button data-how="name" class="on" title="Name, maker or tag">NAME</button><button data-how="sound" title="What it sounds like: dark, wide, slowly moving, long tail…">SOUND</button>
+        </div>
         <input id="gQ" type="search" placeholder="search name, maker, tag" spellcheck="false" autocomplete="off" aria-label="Search gear">
-        <div class="gChips" role="group" aria-label="Filter">
+        <div class="gChips hidden" data-in="sound" role="group" aria-label="Words for the sound">
+          ${SAY.map((w) => `<button data-say="${w}">${w}</button>`).join("")}<i></i><button data-fave title="Only your favourites">★ ONLY</button>
+        </div>
+        <div class="gChips" data-in="name" role="group" aria-label="Filter">
           <button data-k="" class="on">ALL</button><button data-k="instrument">INSTRUMENTS</button><button data-k="effect">EFFECTS</button>
           <i></i>
-          <button data-s="" class="on">ANY</button><button data-s="patch" title="${SRC_TIP.patch}">SOUNDS</button><button data-s="vst3" title="${SRC_TIP.vst3}">PLUG-INS</button><button data-s="kit" title="${SRC_TIP.kit}">DRUMS</button><button data-s="sfz" title="${SRC_TIP.sfz}">SFZ</button><button data-s="builtin" title="${SRC_TIP.builtin}">BUILT-IN</button>
+          <button data-s="" class="on">ANY</button><button data-s="patch" title="${SRC_TIP.patch}">SOUNDS</button><button data-s="vst3" title="${SRC_TIP.vst3}">PLUG-INS</button><button data-s="kit" title="${SRC_TIP.kit}">DRUMS</button><button data-s="sfz" title="${SRC_TIP.sfz}">SFZ</button><button data-s="builtin" title="${SRC_TIP.builtin}">BUILT-IN</button><button data-s="fave" title="Your favourites: star a sound to keep it here">★</button>
         </div>
-        <div class="gChips" role="group" aria-label="Group by">
+        <div class="gChips" data-in="name" role="group" aria-label="Group by">
           <span class="gBy">GROUP BY</span><button data-by="maker" title="One group per company">MAKER</button><button data-by="type" title="Effects by what they do, instruments by kind">TYPE</button>
         </div>
       </div>
@@ -59,7 +70,7 @@
   const rowsEl = el.querySelector("#gRows"), detailEl = el.querySelector("#gDetail"), qEl = el.querySelector("#gQ");
 
   const call = (fn, args = {}) => api(fn, args, null);
-  const byId = (id) => (G.items || []).find((i) => i.id === id) || null;
+  const byId = (id) => (G.items || []).find((i) => i.id === id) || G.extra.get(id) || null;
   const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
   const ago = (t) => {
     if (!t) return "";
@@ -69,7 +80,8 @@
   const words = () => G.q.toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (it, ws) => {
     if (G.kind && it.kind !== G.kind) return false;
-    if (G.src && !(G.src === "builtin" ? it.source === "builtin" || it.source === "synth" : it.source === G.src)) return false;
+    if (G.src === "fave") { if (!it.favourite) return false; }
+    else if (G.src && !(G.src === "builtin" ? it.source === "builtin" || it.source === "synth" : it.source === G.src)) return false;
     if (!ws.length) return true;
     const hay = [it.name, it.by, it.maker || "", ...(it.tags || []), it.role || ""].join(" ").toLowerCase();
     return ws.every((w) => hay.includes(w));
@@ -119,13 +131,84 @@
   function rowHtml(it) {
     const tags = (it.tags || []).slice(0, 3).map((t) => `<em>${esc(t)}</em>`).join("");
     const on = G.playing && G.playing.id === it.id;
+    const hit = G.how === "sound" && G.told.get(it.id);
     return `<div class="gRow${it.id === G.sel ? " sel" : ""}${it.missing ? " gone" : ""}${on ? " playing" : ""}" data-id="${esc(it.id)}" title="${esc(it.about || it.id)}">
-      <span class="gN">${on ? '<i class="lamp green"></i>' : ""}${esc(it.name)}</span>
+      <span class="gN">${on ? '<i class="lamp green"></i>' : ""}${it.favourite ? '<i class="gStar">★</i>' : ""}${esc(it.name)}</span>
       <span class="gT">${it.new ? '<b class="tag stale">NEW</b>' : ""}${it.missing ? '<b class="tag bad">FILE GONE</b>' : ""}${tags}</span>
-      ${note(it) ? `<span class="gB">${esc(note(it))}</span>` : ""}
+      ${note(it) ? `<span class="gB">${esc(note(it))}</span>` : ""}${hit ? `<span class="gSay">${esc(hit)}</span>` : ""}
     </div>`;
   }
+  // ------------------------------------------------------------ finding it by its sound
+  // the scan's line: what is measured, how far it is, and the key that starts or stops it
+  function scanHtml() {
+    const s = G.scan; if (!s) return "";
+    if (s.scanning) {
+      const left = s.minutes_left ? ` · about ${s.minutes_left} min left` : "";
+      return `<div class="gScan"><span>${s.stopping ? "Stopping after this batch…" : `Measuring sounds: ${s.done} of ${s.total}${left}`}</span><button class="mini" data-scan="stop" title="What is measured is kept; start again any time">STOP</button></div>`;
+    }
+    return s.to_scan ? `<div class="gScan"><span>${s.to_scan} of ${s.sounds} sounds not measured yet</span><button class="mini" data-scan="start" title="Plays each one silently in the background and notes what it sounds like. You can go on working, and stop it any time.">MEASURE</button></div>` : "";
+  }
+  function drawHits() {
+    const like = G.like ? `<div class="gScan like"><span>Like <b>${esc(G.like.name)}</b>${G.say ? `, but ${esc(G.say)}` : ""}</span><button class="mini" data-unlike title="Search by words only">×</button></div>` : "";
+    const its = (G.hits || []).map((h) => byId(h.id)).filter(Boolean);
+    el.querySelector("#gSum").textContent = G.hits ? `${its.length} closest` : "";
+    const none = G.finding ? "Looking…" : G.hits ? "Nothing measured fits that." : "Say what it should sound like, in your own words or with the keys above.";
+    rowsEl.innerHTML = scanHtml() + like + (G.hitsNote ? `<p class="gHint in">${esc(G.hitsNote)}</p>` : "") + (its.map(rowHtml).join("") || `<div class="empty">${none}</div>`);
+  }
+  async function find() {
+    const n = ++findNo;
+    if (!G.say && !G.like && !G.faveOnly) { G.hits = null; G.hitsNote = ""; G.finding = 0; drawList(); return; }
+    G.finding = n; if (!G.hits) drawList();
+    try {
+      const r = await call("sounds_find", { want: G.say, like: G.like ? G.like.id : null, favourites: G.faveOnly, count: 40 });
+      if (n !== findNo) return;
+      for (const h of r.sounds) {
+        G.told.set(h.id, h.sound);
+        if (h.id.startsWith("preset:")) G.extra.set(h.id, { ...preset(h.id), favourite: !!h.favourite });
+      }
+      G.hits = r.sounds; G.hitsNote = r.ignored ? `Not a word for a sound, a name or a tag here: ${r.ignored.join(", ")}` : "";
+    } catch (e) { if (n === findNo) { G.hits = []; G.hitsNote = e.message; } }
+    if (n === findNo) { G.finding = 0; drawList(); }
+  }
+  let findNo = 0;
+  const preset = (id) => {
+    const [by, , ...path] = id.slice(7).split("/");
+    return { id, kind: "instrument", source: "preset", name: path.pop(), by, maker: by, tags: path };
+  };
+  async function scanLook(action = "state") {
+    clearTimeout(G.scanTimer);
+    try {
+      const was = G.scan; G.scan = await call("sounds_scan", { action });
+      if (G.how === "sound") { if (was && was.to_scan - G.scan.to_scan > 100) find(); else drawList(); }
+    } catch (e) { toast(e.message); }
+    if (G.open && G.how === "sound" && G.scan && G.scan.scanning) G.scanTimer = setTimeout(scanLook, 5000);
+  }
+  // NAME or SOUND: each keeps its own text
+  function how(h) {
+    G.how = h; qEl.value = h === "sound" ? G.say : G.q;
+    qEl.placeholder = h === "sound" ? "dark, wide, slowly moving pad…" : "search name, maker, tag";
+    el.querySelectorAll("[data-how]").forEach((b) => b.classList.toggle("on", b.dataset.how === h));
+    el.querySelectorAll("[data-in]").forEach((b) => b.classList.toggle("hidden", b.dataset.in !== h));
+    if (h === "sound") { sayKeys(); scanLook(); }
+    redraw();
+  }
+  const said = () => G.say.split(",").map((w) => w.trim()).filter(Boolean);
+  function sayKeys() {
+    const on = said(); el.querySelectorAll("[data-say]").forEach((b) => b.classList.toggle("on", on.includes(b.dataset.say)));
+    el.querySelector("[data-fave]").classList.toggle("on", G.faveOnly);
+  }
+  function likeThis(it) { G.like = it; G.say = ""; G.hits = null; how("sound"); find(); rowsEl.scrollTop = 0; }
+  async function star(it) {
+    const on = !it.favourite;
+    try {
+      await call("sounds_favourite", { sound: it.id, on });
+      for (const i of [it, byId(it.id)]) if (i) i.favourite = on;
+      if (it.source === "preset") load(); else redraw();
+    } catch (e) { toast(e.message); }
+  }
+
   function drawList() {
+    if (G.how === "sound") { drawHits(); showSel(); return; }
     if (!G.items) { rowsEl.innerHTML = `<div class="empty">${G.loading ? "Reading your gear…" : ""}</div>`; return; }
     const { out, total } = sections();
     el.querySelector("#gSum").textContent = `${total} of ${G.items.length}`;
@@ -140,6 +223,9 @@
           + (open ? `<div class="gGi">${g.items.map(rowHtml).join("")}</div>` : "");
       }).join("");
     }).join("");
+    showSel();
+  }
+  function showSel() {
     const sel = rowsEl.querySelector(".gRow.sel");
     if (sel && G.scrollSel) { sel.scrollIntoView({ block: "nearest" }); G.scrollSel = false; }
   }
@@ -147,6 +233,8 @@
     const g = e.target.closest(".gG");
     if (g) { const k = g.dataset.g; G.fold.set(k, !g.classList.contains("open")); drawList(); return; }
     if (e.target.closest("[data-seen]")) { markSeen(); return; }
+    const sc = e.target.closest("[data-scan]"); if (sc) { sc.disabled = true; scanLook(sc.dataset.scan); return; }
+    if (e.target.closest("[data-unlike]")) { G.like = null; find(); return; }
     const r = e.target.closest(".gRow"); if (r) select(r.dataset.id);
   });
   rowsEl.addEventListener("dblclick", (e) => { const r = e.target.closest(".gRow"); if (r) { select(r.dataset.id); audition(); } });
@@ -167,7 +255,7 @@
     const phr = ["auto", "melody", "chords", "bass", "drums"].concat(live ? ["keys"] : [])
       .map((p) => `<option value="${p}"${G.phrase === p ? " selected" : ""}>${p === "keys" ? "keys only" : p}</option>`).join("");
     const what = it.source === "patch" ? `${it.kind === "effect" ? "Saved setting" : "Saved sound"} of ${it.by}`
-      : it.source === "sfz" ? `SFZ · ${it.by}` : it.source === "vst3" ? `VST3 ${it.kind}` : it.source === "kit" ? `Drum kit · ${it.by}` : `Built-in ${inst ? "synth" : "effect"}`;
+      : it.source === "sfz" ? `SFZ · ${it.by}` : it.source === "vst3" ? `VST3 ${it.kind}` : it.source === "preset" ? `Preset of ${it.by}: using it saves it as one of your sounds` : it.source === "kit" ? `Drum kit · ${it.by}` : `Built-in ${inst ? "synth" : "effect"}`;
     const hear = inst ? (live ? "Loops on the live engine in the project's key and tempo; your MIDI keyboard and KEYS play it too."
       : "Renders a short phrase in the project's key and tempo. Turn LIVE on to loop it and play it yourself.")
       : (live ? "Loops a built-in e-piano and drum kit through it on the live engine." : "Renders a built-in e-piano and drum kit through it.");
@@ -175,17 +263,26 @@
       <div class="gDn"><b>${esc(it.name)}</b>${it.new ? '<span class="tag stale">NEW</span>' : ""}${it.missing ? '<span class="tag bad">FILE GONE</span>' : ""}</div>
       <div class="gDm">${esc(what)}${it.role ? ` · plays ${esc(it.role)}` : ""}${it.added ? ` · arrived ${ago(it.added)}` : ""}</div>
       ${it.about ? `<p class="gDa">${esc(it.about)}</p>` : ""}
+      ${G.told.get(it.id) ? `<p class="gDa gSaid">${esc(G.told.get(it.id))}</p>` : ""}
       ${(it.tags || []).length ? `<div class="gDt">${it.tags.map((t) => `<em>${esc(t)}</em>`).join("")}</div>` : ""}
       <div class="gKeys">
         ${inst ? `<select id="gPhrase" title="What it plays: auto picks drums for kits, a bass line for basses, chords for pads">${phr}</select>` : ""}
         <button id="gHear" class="key${on ? " on" : ""}" ${it.missing || busy ? "disabled" : ""} title="${esc(hear)}">${busy ? "LOADING…" : on ? "■ STOP" : live ? "▶ AUDITION · LIVE" : "▶ AUDITION"}</button>
         <button id="gUse" class="key go" ${it.missing ? "disabled" : ""} title="${inst ? "Make it a track's instrument, or start a new track with it" : "Put it on a track, the master, or a new bus"}">USE ▾</button>
+        ${inst ? `<button id="gStar" class="key${it.favourite ? " on" : ""}" aria-pressed="${!!it.favourite}" title="${it.favourite ? "Take it off your favourites" : "A favourite: kept under ★, and searches lean towards sounds like it"}">★</button>` : ""}
+        ${G.told.get(it.id) ? '<button id="gLike" class="key" title="Sounds that come closest to this one; then say what should differ">MORE LIKE THIS</button>' : ""}
       </div>
       <div class="gId" title="What the tools call it">${esc(it.id)}</div>`;
     const ph = detailEl.querySelector("#gPhrase");
     if (ph) ph.onchange = () => { G.phrase = ph.value; if (on) audition(true); };
     detailEl.querySelector("#gHear").onclick = () => audition();
     detailEl.querySelector("#gUse").onclick = (e) => useMenu(e, it);
+    const sb = detailEl.querySelector("#gStar"); if (sb) sb.onclick = () => star(it);
+    const lb = detailEl.querySelector("#gLike"); if (lb) lb.onclick = () => likeThis(it);
+    if (inst && !G.told.has(it.id)) {  // what it measured, once
+      G.told.set(it.id, "");
+      call("sounds_about", { sound: it.id }).then((r) => { if (r.sound) { G.told.set(it.id, r.sound); if (G.sel === it.id) drawDetail(); } }, () => {});
+    }
   }
 
   // ------------------------------------------------------------ hearing it
@@ -243,6 +340,7 @@
         if (fn === "track_add" && r && r.track) S.sel.track = r.track;
         toast(`${it.name} is on ${target}${where}.`, true);
         if (it.new) markSeen([it.id]);
+        if (it.source === "preset") load();  // it is a saved sound now
       } catch { /* act said why */ }
     };
     const items = [];
@@ -355,6 +453,7 @@
   function open() {
     G.open = true; topH(); el.classList.remove("hidden"); gearBtn.classList.add("on");
     load(); poll(2500); setTimeout(() => qEl.focus(), 0);
+    if (G.how === "sound") scanLook();
   }
   function close() {
     G.open = false; el.classList.add("hidden"); gearBtn.classList.remove("on");
@@ -371,7 +470,19 @@
     if (G.tab === "folders") drawFolders();
   });
   let qTimer = 0;
-  qEl.oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { G.q = qEl.value.trim(); drawList(); }, 90); };
+  qEl.oninput = () => {
+    clearTimeout(qTimer);
+    if (G.how === "sound") { qTimer = setTimeout(() => { G.say = qEl.value.trim(); sayKeys(); find(); }, 350); return; }
+    qTimer = setTimeout(() => { G.q = qEl.value.trim(); drawList(); }, 90);
+  };
+  el.querySelectorAll("[data-how]").forEach((b) => b.onclick = () => { clearTimeout(qTimer); how(b.dataset.how); qEl.focus(); });
+  el.querySelectorAll("[data-say]").forEach((b) => b.onclick = () => {
+    clearTimeout(qTimer); G.say = qEl.value.trim();
+    const w = b.dataset.say, on = said();
+    G.say = (on.includes(w) ? on.filter((x) => x !== w) : [...on, w]).join(", ");
+    qEl.value = G.say; sayKeys(); find();
+  });
+  el.querySelector("[data-fave]").onclick = () => { G.faveOnly = !G.faveOnly; sayKeys(); find(); };
   const byKeys = () => el.querySelectorAll("[data-by]").forEach((x) => x.classList.toggle("on", x.dataset.by === groupBy()));
   el.querySelectorAll("[data-k]").forEach((b) => b.onclick = () => {
     G.kind = b.dataset.k; el.querySelectorAll("[data-k]").forEach((x) => x.classList.toggle("on", x === b)); byKeys(); drawList();
@@ -388,7 +499,7 @@
   // keys inside the drawer are the drawer's (Space would otherwise play the Desk)
   el.addEventListener("keydown", (e) => {
     const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) && e.target !== qEl;
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (qEl.value && e.target === qEl) { qEl.value = ""; G.q = ""; drawList(); } else close(); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (qEl.value && e.target === qEl) { qEl.value = ""; if (G.how === "sound") { clearTimeout(qTimer); G.say = ""; sayKeys(); find(); } else { G.q = ""; drawList(); } } else close(); return; }
     if (inField || G.tab !== "list") { e.stopPropagation(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); step(e.key === "ArrowDown" ? 1 : -1); }
     else if (e.key === "Enter") { e.preventDefault(); audition(); }

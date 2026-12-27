@@ -31,6 +31,10 @@ library/agents.json
 library/ui.json
 library/app-profile/
 library/gear.json
+# what every sound measured (sounds.py), and the user's favourites
+library/sounds.sqlite3*
+library/favourites.json
+library/sound-scan/
 library/audition-live/
 # per-session crew usage, keyed by local project paths
 library/crew_history.json

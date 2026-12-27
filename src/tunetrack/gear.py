@@ -250,10 +250,21 @@ def _marked(items: list[dict]) -> list[dict]:
 def catalog(query: str | None = None, kind: str | None = None) -> dict:
     """Every instrument and effect: VST3 plugins, saved patches, SFZ instruments, drum kits, built-in synths and effects.
     Each item: id (what track_add / track_update / fx_add take), kind (instrument | effect), source (vst3 | patch |
-    sfz | kit | synth | builtin), name, by (the plugin file, the plugin a patch is of, or the SFZ library), maker (the
+    sfz | kit | synth | builtin | preset: a favourite not saved as a patch), name, by (the plugin file, the plugin a patch is of, or the SFZ library), maker (the
     company: a patch's is its plugin's, built-ins are TuneTrack's), type (one of EFFECT_TYPES or INSTRUMENT_TYPES),
-    and when they apply: tags, role, about, new (arrived since the user last looked), missing (its file is gone)."""
+    and when they apply: tags, role, about, favourite, new (arrived since the user last looked), missing (its file is gone)."""
+    from . import sounds
     items = _marked(_items())
+    faves = set(sounds.favourites())
+    here = {i["id"] for i in items}
+    for sid in sorted(f for f in faves - here if f.startswith("preset:")):  # a preset shows here once it is liked
+        plugin, _, rel = sid[7:].partition("/")
+        *groups, name = rel.split("/")
+        items.append({"id": sid, "kind": "instrument", "source": "preset", "name": name, "by": plugin, "tags": groups[1:],
+                      "maker": plugin_maker({"name": plugin}), "type": "Synth"})
+    for i in items:
+        if i["id"] in faves:
+            i["favourite"] = True
     words = [w for w in (query or "").lower().split() if w]
     if kind:
         items = [i for i in items if i["kind"] == kind]
@@ -261,7 +272,7 @@ def catalog(query: str | None = None, kind: str | None = None) -> dict:
         def hay(i):
             return " ".join([i["name"], i["by"], i["maker"], *i.get("tags", [])]).lower()
         items = [i for i in items if all(w in hay(i) for w in words)]
-    order = {"patch": 0, "vst3": 1, "sfz": 2, "kit": 3, "synth": 4, "builtin": 5}
+    order = {"patch": 0, "preset": 0, "vst3": 1, "sfz": 2, "kit": 3, "synth": 4, "builtin": 5}
     items.sort(key=lambda i: (not i.get("new"), i["kind"], order[i["source"]], i["by"].lower(), i["name"].lower()))
     return {"items": items, "new": sum(1 for i in items if i.get("new")), "watch": gear_state()}
 
@@ -498,7 +509,12 @@ def audition_project(item_id: str, phrase: str = "auto", key: str = "C major", t
         p.tracks.append(bus)
     else:
         ph = _phrase_for(item_id) if phrase in ("auto", "", None) else phrase
-        t = Track(id="t1", name="gear", instrument=parse_device(item_id))
+        if item_id.startswith("preset:"):  # only listened to: no patch is made of it
+            from .sounds import preset_device
+            inst = preset_device(item_id)
+        else:
+            inst = parse_device(item_id)
+        t = Track(id="t1", name="gear", instrument=inst)
         if ph == "keys":  # nothing written: the keyboard plays it
             length = 4.0 * (p.time_sig[0] / 4 if p.time_sig else 1)
         else:

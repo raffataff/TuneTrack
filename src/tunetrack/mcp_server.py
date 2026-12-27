@@ -796,6 +796,24 @@ def sfz_info(path: str) -> dict:
     return api.sfz_info(path)
 
 
+@tool
+def sounds(want: str = "", like: str | None = None, beside: list[str] | None = None, together: int | None = None,
+           plays: str | None = None, source: str | None = None, favourites: bool = False, count: int = 8,
+           favourite: str | None = None, unfavourite: str | None = None, scan: str | None = None) -> dict:
+    """Find instruments by how they sound, from measurements of every pitched sound here, plugin presets nobody has
+    imported included. want: words for the sound (dark/bright, airy/pure, wide/mono, slowly moving/still/pulsing/
+    shimmering, slow attack/plucky, long/short tail, sustained/decaying, deep/room for bass; very, slightly, not)
+    plus names or tags: "very dark wide slowly moving pad, long tail". like: a sound's id; want then says what should
+    differ ("airier"). beside: ids it has to leave room for. together: pick this many that do not mask each other.
+    plays: notes it must reach, "C2-G4". source: patch | sfz | synth | preset. Ids go into track_add and audition.
+    favourite/unfavourite: only when the user says so. scan: start | stop | state (runs in the background)."""
+    if scan:
+        return api.sounds_scan(scan)
+    if favourite or unfavourite:
+        return api.sounds_favourite(favourite or unfavourite, bool(favourite))
+    return api.sounds_find(want, like, beside, together, plays, source, favourites, count)
+
+
 @look
 def audition(instrument: str | list[str], phrase: str = "auto") -> dict:
     """Render a short test phrase through an instrument to check it makes sound and how bright it is.
