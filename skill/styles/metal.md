@@ -12,6 +12,7 @@ about: Riffs as weapons: tight down-tuned guitars, double kick, and changes in p
   game cue (boss, arena), a riff loop with a breakdown section and a lead section to vary it.
 - The band: drums with double kick, bass, two rhythm guitars, lead guitar; symphonic and power metal add choir,
   strings and brass; industrial adds synths. Pick the sub-style in the brief before writing.
+- A classic opening is a build: one guitar states the riff, the band joins in, then the full beat lands.
 
 ## composer
 - Riffs live on the low string: chug the root (pedal tone, palm-muted 16ths or gallops "e. s" / "s s e") and
@@ -41,6 +42,7 @@ about: Riffs as weapons: tight down-tuned guitars, double kick, and changes in p
 - Half-time breakdowns: snare on 3, kick follows the guitar rhythm exactly, china or crash on the accents.
 - Cymbals: ride or china for drive, crashes on every hit; hats closed or out of the way.
 - The kick, bass and guitar chugs are one rhythm: write them from the same grid.
+- Change feel without changing tempo (how often the snare falls), and change the riff type with it.
 
 ## sound
 - A sampled kit with a tight, clicky kick and a big snare (patch or sfz). Bass with grit (a pick bass patch or a

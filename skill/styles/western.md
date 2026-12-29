@@ -21,6 +21,7 @@ about: Wide open space: twangy guitar, whistling, a galloping rhythm, trumpet ov
 - Country: major I-IV-V with V7 and II7 (secondary dominant), the melody stepwise and singable, licks with
   slides up into chord tones (b3 to 3), and fills between phrases.
 - Bluegrass: fast I-IV-V, a tune of 8th-note runs with a lot of open strings feel, banjo rolls under it.
+- Classic American western turn: end a theme's first half on bVII-V, then answer with a plain cadence.
 
 ## arranger
 - Spaghetti: one solo voice at first, then add a low string pedal, then the gallop rhythm, then the brass and

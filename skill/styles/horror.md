@@ -20,6 +20,7 @@ about: Dread built from clusters, drones and silence; the music withholds more t
 - The wrong lullaby: write it right in major first, then bend one note, drop a beat, or leave out the last note.
 - Leave silence: bars with nothing but the drone are the tension.
 - Chase: one low riff on 1, b2 and b5 in 8ths with accents that shift; it must not turn into a rock groove.
+- Two minor triads a tritone or half step apart: staggered for unease, struck together for attack.
 
 ## arranger
 - Extreme registers: very low drones, very high sustained notes, nothing comfortable in the middle.

@@ -257,6 +257,21 @@ def _test_of(it: dict, folder: Path) -> tuple[Track, list[tuple]]:
     return Track(id="t", name=it["name"], instrument=dev, clips=[clip]), notes
 
 
+def _to_file_limits(f: dict, file: Path) -> dict:
+    """The test plays one note an octave; an SFZ file says where its keys really end. A range that reached the outermost
+    note tried goes on to there, and one too slow for the test's short notes has the file's word for all of it."""
+    from . import sfz
+    if "range" in f:
+        d = sfz.describe(file)
+        lo, hi = d["range"]
+        tried = [k for k in soundmeter.RANGE_KEYS if lo <= k <= hi and k not in d["keyswitches"]] + [f["root"]]
+        a, z = f["range"]
+        slow = f.get("attack_s", 0) > soundmeter.RANGE_DUR
+        f["range"] = [lo if slow or a <= min(tried) else a, hi if slow or z >= max(tried) else z]
+        f["range_known"] = True
+    return f
+
+
 class _Scanner:
     def __init__(self, threads: int | None = None):
         self.dir = config.HOME / "sound-scan"
@@ -301,6 +316,8 @@ class _Scanner:
             for tid, (i, notes) in plans.items():
                 x = sf.read(taps[tid], dtype="float32", always_2d=True)[0].T
                 found[i] = soundmeter.measure(x, SR, notes)
+                if batch[i]["source"] == "sfz":
+                    _to_file_limits(found[i], Path(batch[i]["file"]))
                 if found[i].get("silent") and (why := [w for w in warned if f"'{batch[i]['name']}'" in w]):
                     found[i] = {"error": why[0][:200]}
         except Exception as e:  # noqa: BLE001 - a plugin crashed or hung: start again without it
@@ -585,7 +602,7 @@ def _overlap(a: np.ndarray, b: np.ndarray) -> float:
 
 def _reach(f: dict) -> list[int] | None:
     """The notes it plays; None for one that comes in slower than the test's short notes last: not known."""
-    return f["range"] if f["attack_s"] <= soundmeter.RANGE_DUR else None
+    return f["range"] if f.get("range_known") or f["attack_s"] <= soundmeter.RANGE_DUR else None
 
 
 def _known(sound: str, have: dict) -> dict:
