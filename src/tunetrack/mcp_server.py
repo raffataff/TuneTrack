@@ -422,7 +422,7 @@ def track_add(name: str, instrument: Any = None, kind: str = "midi", volume_db: 
     "vst3:<plugin>" or {"type","name","patch","params"}. role: instrument family used for range checks
     (violin, cello, horn, bass, pad, drums ...). layer: adaptive-music layer name for render(layers=True).
     fx: ["builtin:eq", "eq:ssl", "vst3:TDR Nova", "patch:<fx patch id>"]. output: "master" or a bus track.
-    pan: -1 (left) .. 1 (right).
+    pan: -1 (left) .. 1 (right). Leave it at 0 for BBC Symphony Orchestra: its instruments are already seated.
     A drum kit (kit: or MODO DRUM) is split unless split=False: output tracks "<name> Kick", Snare, Hat, Toms,
     Cymbals, Perc, plus Clap (kit:) or OH, Room (MODO), each with its own fader, inserts and sends, into a bus "<name> Bus". Write the notes
     on the kit track; mix on the output tracks."""

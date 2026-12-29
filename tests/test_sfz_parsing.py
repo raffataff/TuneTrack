@@ -36,11 +36,15 @@ def test_opcode_names_are_case_insensitive(tmp_path):
     assert inst.regions[0].sample.name == "Shn 01.flac"
 
 
-def test_note_offset_transposes_incoming_notes(tmp_path):
-    # note_offset=-12: note 72 plays the region mapped at 60, at that region's own pitch
-    f = _write(tmp_path / "s.sfz", "<control> note_offset=-12\n<region> key=60 sample=*sine\n")
-    r = sfz.Instrument(f).regions[0]
+def test_note_offset_moves_the_keys_as_the_engine_does(tmp_path):
+    # note_offset=12: note 72 plays the region mapped at 60, at that region's own pitch
+    f = _write(tmp_path / "s.sfz", "<control> note_offset=12\n<region> key=60 sw_last=c1 sw_default=c1 sample=*sine\n")
+    inst = sfz.Instrument(f)
+    r = inst.regions[0]
     assert (r.lokey, r.hikey, r.keycenter) == (72, 72, 72)
+    assert inst.keyswitches() == [36] and r.op["sw_default"] == "36"
+    f = _write(tmp_path / "o.sfz", "<control> octave_offset=-1 note_offset=1\n<region> key=60 sample=*sine\n")
+    assert sfz.Instrument(f).regions[0].keycenter == 49
 
 
 def test_fxp_chunk_becomes_vst3_component_state(tmp_path):

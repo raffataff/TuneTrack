@@ -29,6 +29,8 @@ about: A real orchestra writing as if a composer had scored it: sections in thei
 - Woodwinds answer the strings in their rests; harp arpeggios and glissandos for colour and transitions.
 - Humanise every part (notes_edit(op="humanize", timing_ms=8-15, velocity=4-6)); strings slightly late on
   entries; legato on lines, separate tracks for short articulations.
+- To fuse two parts into one sound, keep their starts within about 30 ms (light humanising is fine, a late entry is
+  not); to separate them, offset the starts or change colour.
 
 ## rhythm
 - No drum kit. Timpani rolls into peaks, timpani on 1 at phrase ends, a cymbal swell into the climax, a soft bass
@@ -44,8 +46,9 @@ about: A real orchestra writing as if a composer had scored it: sections in thei
 ## mix
 - One hall reverb on a bus, every section sent to it; strings and woodwinds a little wetter than brass and
   timpani. Early reflections give the depth, not the level.
-- Seating as panning: violins left, violas and cellos centre-right, basses right of centre, horns left-centre,
-  woodwinds centre, harp left, timpani centre-back.
+- Seating: BBC Symphony Orchestra patches are already seated, leave their pan at 0. Pan only parts whose sound sits
+  in the centre: violins left, violas and cellos centre-right, basses right of centre, horns left-centre, woodwinds
+  centre, harp left, timpani centre-back.
 - Gentle EQ only (Nova): a high-pass per section under its lowest note, a dip in 250-400 Hz on low strings when
   muddy. No compression on the orchestra; leave the dynamics alone. Master -18 to -20 LUFS for menu and
   exploration cues.

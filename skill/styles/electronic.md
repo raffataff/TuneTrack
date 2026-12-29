@@ -19,6 +19,7 @@ about: The all-round electronic guide: a hook, a build and a drop, a bass that m
 - Three or four chords (i-bVI-bIII-bVII, i-bVII-bVI-v), one per bar or two. The drop may sit on the root alone.
 - The second drop changes something the ear can name: a new last bar, an answer phrase, an octave.
 - Everything quantised; velocity in steps for accents.
+- The last drop can stack earlier parts, e.g. the break's hook over the drop.
 
 ## arranger
 - The break: pad and hook only, no kick. The build: snare hits in quarters, then 8ths, then 16ths, the bass gone for the

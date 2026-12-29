@@ -367,3 +367,19 @@ def test_the_control_room_is_kept_for_the_next_engine():
         assert livehost.state()["monitor"]["dim"] is True
     finally:
         livehost.monitor(dim=False, mono=False, db=0)
+
+
+# ---- instruments recorded in their seats ---------------------------------------------------------------------------
+
+def test_panning_a_bbc_orchestra_track_is_answered_with_a_note(song):
+    bbc = {"type": "vst3", "name": "BBC Symphony Orchestra (64 Bit)"}
+    seated = lambda r: any("already sits" in n for n in r.get("notes", []))  # noqa: E731
+    assert not seated(api.track_add("Celli", bbc))
+    assert seated(api.track_add("Harp", bbc, pan=-0.4))
+    assert seated(api.track_update("Celli", pan=0.3))
+    assert not seated(api.track_update("Celli", volume_db=-6))
+    assert not seated(api.track_update("Celli", pan=0))
+    assert seated(api.automation("Celli", "pan", [["1:1", 0], ["2:1", 0.5]]))
+    assert not seated(api.automation("Celli", "pan", clear=True))
+    assert not seated(api.track_update("Pad", pan=0.3))
+    assert seated(api.track_update("Pad", instrument=bbc))  # the pan was there before the instrument

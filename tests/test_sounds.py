@@ -282,3 +282,13 @@ def test_the_studio_and_the_agents_can_ask(pool):
     assert api.sounds_about("patch:bell")["sound"].startswith("bright")
     with pytest.raises(ValueError):
         api.sounds_scan("everything")
+
+
+def test_an_sfz_range_ends_where_its_file_does(tmp_path):
+    f = tmp_path / "erhu.sfz"
+    f.write_text("<region> lokey=62 hikey=81 pitch_keycenter=69 sample=*sine\n")
+    assert sounds._to_file_limits({"root": 72, "range": [72, 72]}, f)["range"] == [62, 81]
+    slow = sounds._to_file_limits({"root": 72, "range": [72, 72], "attack_s": 0.95}, f)
+    assert sounds._reach(slow) == [62, 81]
+    f.write_text("<region> lokey=40 hikey=90 pitch_keycenter=69 sample=*sine\n")
+    assert sounds._to_file_limits({"root": 60, "range": [60, 84]}, f)["range"] == [60, 90]  # C3 was not heard

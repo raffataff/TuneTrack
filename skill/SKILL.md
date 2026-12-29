@@ -89,7 +89,8 @@ melody note). Don't let notes cross the loop end unless you want them to. Releas
 automatically by `render(loop="auto")`.
 
 Adaptive music: put every layer in the same key, tempo and length, tag tracks with `layer` (`base`, `tension`, `combat`), and
-render with `layers=True` for vertically layered stems that the game crossfades.
+render with `layers=True` for vertically layered stems that the game crossfades. Make the full mix work first, and make each
+layer a complete musical thought by itself.
 
 ## 4. Write the music
 
@@ -204,7 +205,9 @@ reharmonised cadence, drums opened up).
     as the band rises above Threshold (measured: -8 dB on a loud pad, 0 on a quiet one; Ratio 4 = -11 dB). The SSL
     strip's E/G types and its compressor/gate are also available that way. Keep Nova's "EQ Auto Gain" Off, or render
     levels stop meaning anything.
-- Pan for width (harp left, second violins right, hats slightly off-centre). Keep bass and kick centred.
+- Pan for width (guitars apart, hats slightly off-centre). Keep bass and kick centred.
+- BBC Symphony Orchestra tracks stay at pan 0, no pan automation: each instrument is recorded in its seat, and a mixer
+  pan pushes it further. If the mix leans to one side, fix it with levels or the other parts.
 - A split MODO kit is a miked kit: "Drums Kick/Snare/Hat/Toms/Cymbals/OH/Room/Perc" all into "Drums Bus".
   - Balance OH and Room first, then the close mics under them. Leave pans at 0 (MODO places the pieces).
   - Inserts: Kick hpf 30-40, dip 300-500 (mid bell), click on the high shelf at 3-5 kHz, compressor attack 0.02-0.03. Snare hpf 80-100, body

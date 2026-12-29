@@ -22,6 +22,7 @@ about: The beat is the song: a hard kick and snare, an 808 or a fat bass, one me
   into the next note, on its
   own rhythm with the kick. Keep it in E1-A2.
 - Hooks: short call-and-response phrases, rhythmic, a narrow range; leave the verse sections melodically sparse.
+- One chord feels static; a loop of three or more that cadences makes phrases. Choose on purpose.
 
 ## arranger
 - Arrange by subtraction: the hook has everything; the verse drops the hook line and maybe the loop's top; an

@@ -947,6 +947,14 @@ def _unsplit_kit(p: Project, t: Track) -> list[str]:
     return [o.name for o in gone]
 
 
+def _seated_note(t: Track, notes: list) -> None:
+    """Every BBC Symphony Orchestra instrument is recorded in its place on the stage: a mixer pan adds to that."""
+    panned = t.pan or any(v for _, v in t.automation.get("pan", []))
+    if panned and t.instrument and t.instrument.type == "vst3" and "bbc symphony" in t.instrument.name.lower():
+        notes.append(f"'{t.name}' already sits in its orchestra seat inside BBC Symphony Orchestra: this pan pushes it "
+                     f"further. Set pan=0 and clear any pan automation, unless the user asked for it")
+
+
 def track_add(name: str, instrument=None, kind: str = "midi", project: str | None = None, volume_db: float = 0.0,
               pan: float = 0.0, role: str | None = None, layer: str | None = None, output: str = "master",
               color: str | None = None, fx: list | None = None, split: bool | None = None) -> dict:
@@ -969,6 +977,7 @@ def track_add(name: str, instrument=None, kind: str = "midi", project: str | Non
             _check_builtin(d)
             t.fx.append(d)
         p.tracks.append(t)
+        _seated_note(t, notes)
         made = []
         if kind == "midi" and split is not False and _kit_groups(t.instrument):
             made = _split_kit(p, t, notes)
@@ -1036,6 +1045,8 @@ def track_update(track: str, project: str | None = None, name: str | None = None
                      ("layer", layer), ("color", color), ("solo_safe", solo_safe)):
             if v is not None:
                 setattr(t, k, v)
+        if pan is not None or instrument is not None:
+            _seated_note(t, notes)
         if output is not None:
             to = None if output == "master" else p.track(output)
             seen, cur = set(), to
@@ -1511,6 +1522,8 @@ def automation(track: str, param: str = "volume_db", points: list | None = None,
             lanes[param] = sorted(lane, key=lambda q: q[0])
         else:
             lanes.pop(param, None)
+        if device is None and param == "pan" and points:
+            _seated_note(t, notes)
         if device is not None:
             who["device"] = _fx_label(p, dev)
     return {**who, param: [[p.fmt_pos(b), v] for b, v in lanes.get(param, [])],

@@ -290,7 +290,9 @@ MIX = """Craft: balance first, then tone, then space.
   (levels={"Bass": -5, "Bell": "far"}, dB under the lead). Once, before EQ and space; after that only with
   rest="keep" for the parts you mean, so it does not undo your own moves.
 - Levels: tracks start around -6 to -12 dB, the melody on top, pads under it. render() reports each track's
-  level. Bass and kick in the centre; pan the rest for width (harp left, second violins right, hats a little off).
+  level. Bass and kick in the centre; pan the rest for width (guitars apart, hats a little off).
+  BBC Symphony Orchestra tracks stay at pan 0, no pan automation: they are recorded in their seats, and a pan pushes
+  them further. If the mix leans to one side, fix it with levels or the other parts.
 - Space: one shared reverb on a bus (track_add("Reverb", kind="bus", fx=["builtin:reverb"])) with a send per
   track. Drier for fast or busy music, wetter for ambient.
 - Tone: high-pass what is not bass or kick (builtin:eq hpf 100-200). Cut 250-500 Hz on pads when the report says

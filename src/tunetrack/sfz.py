@@ -157,8 +157,11 @@ class Instrument:
             center = _note_val(op["pitch_keycenter"]) if "pitch_keycenter" in op else lo
         if "pitch_keycenter" in op:
             center = _note_val(op["pitch_keycenter"])
-        # note_offset transposes incoming notes (note n plays as n + note_offset), so regions move the other way
-        self.regions.append(Region(op, spath, lo - note_offset, hi - note_offset, center - note_offset,
+        # note_offset is added to every key in the file, keyswitches too, as the live engine (sfizz) does
+        for k in ("sw_last", "sw_default", "sw_lokey", "sw_hikey"):
+            if note_offset and k in op:
+                op[k] = str(_note_val(op[k]) + note_offset)
+        self.regions.append(Region(op, spath, lo + note_offset, hi + note_offset, center + note_offset,
                                    int(op.get("lovel", 1)), int(op.get("hivel", 127))))
 
     def key_range(self) -> tuple[int, int]:

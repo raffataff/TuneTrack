@@ -23,6 +23,7 @@ about: Space and slow change: pads and drones, little pulse, sounds that evolve 
 - Lines of unequal length (5, 7 and 11 bars) drift against each other, so a loop does not sound like one.
 - Long notes overlap (notes_edit(op="legato")) so nothing ends abruptly.
 - Dark ambient: a cluster low down, a tritone held far above, no tune.
+- Now and then keep the lowest note off the root, so nothing pulls towards home.
 
 ## arranger
 - Layers that enter and leave over 8-16 bars: a low drone, a mid pad, a high shimmer, an occasional melodic voice.
