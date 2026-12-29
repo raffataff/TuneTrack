@@ -77,7 +77,7 @@ function fmtPos(b) { const bar = Math.floor(b / bpb()) + 1; return `${bar}:${(b 
 const snapB = (b, snap = S.snap) => snap > 0 ? Math.round(b / snap) * snap : b;
 const floorB = (b, snap = S.snap) => snap > 0 ? Math.floor(b / snap + 1e-9) * snap : b;
 const noteName = (p) => NOTE_NAMES[p % 12] + (Math.floor(p / 12) - 1);
-const trackColor = (t, i) => t.color || PALETTE[i % PALETTE.length];
+const trackColor = (t, i) => /^(#[\da-f]{3,8}|[a-z]+|[a-z]+\([\d\s.,%/a-z]+\))$/i.test(t.color || "") ? t.color : PALETTE[i % PALETTE.length];  // it goes into style attributes as it is
 // The canvases' palette, matching style.css's tokens. UI_FONT/MONO are what the canvases write labels in.
 const CV = {
   bg: "#0d1217", band: "rgba(173,199,220,.021)", beat: "#171f27", bar: "#232d36", phrase: "#313d46",
@@ -443,7 +443,7 @@ function drawHeaders() {
     const inst = t.kind === "midi" ? (t.instrument ? soundName(t.instrument) : "no instrument")
       : t.kind === "output" ? `${t.feed?.group || "output"} out of ${kit ? kit.name : "?"}` : isBus(t) ? feedsOf(t) : t.kind;
     const tip = [t.kind === "midi" && t.instrument ? instLabel(t.instrument) : inst, t.role && `role: ${t.role}`].filter(Boolean).join("\n");
-    const vol = `<div class="vol"><input type="range" min="-60" max="12" step="0.5" value="${t.volume_db}" aria-label="${esc(t.name)} gain"><span>${(+t.volume_db).toFixed(1)}</span></div>`;
+    const vol = `<div class="vol"><input type="range" min="-60" max="12" step="0.5" value="${+t.volume_db}" aria-label="${esc(t.name)} gain"><span>${(+t.volume_db).toFixed(1)}</span></div>`;
     el.innerHTML = `<div class="name" title="${esc(isThin(t) ? `${t.name}: ${inst}` : t.name)}"><i></i><span>${esc(piece || t.name)}</span></div>
       ${isThin(t) ? vol : ""}<div class="btns"><button class="m ${t.mute ? "on" : ""}" title="Mute" aria-pressed="${!!t.mute}">M</button><button class="s ${t.solo ? "on" : ""}" title="Solo" aria-pressed="${!!t.solo}">S</button>${window.Tracking?.headerButtons(t) || ""}</div>
       ${isThin(t) ? "" : `<div class="inst" title="${esc(tip)}">${window.Tracking?.headerInst(t) || esc(inst)}</div>${vol}`}
@@ -1972,10 +1972,10 @@ async function renderInspector() {
   const TYPE = { synth: "BUILT-IN SYNTH", vst3: "VST3", sfz: "SFZ", builtin: "BUILT-IN", patch: "SAVED SOUND", kit: "DRUM KIT", drum: "DRUM SOUND" };
   box.innerHTML = `<div class="insp">
   <aside class="inspStrip" style="--tc:${color}">
-    <div class="inspName"><b>${esc(t.name)}</b><span class="legend">${t.kind === "midi" ? "INSTRUMENT" : t.kind.toUpperCase()} TRACK</span></div>
+    <div class="inspName"><b>${esc(t.name)}</b><span class="legend">${t.kind === "midi" ? "INSTRUMENT" : esc(t.kind.toUpperCase())} TRACK</span></div>
     <label class="fld"><span>Role</span><input id="roleIn" value="${esc(t.role || "")}" placeholder="violin, bass, pad…"></label>
     <label class="fld"><span>Layer</span><input id="layerIn" value="${esc(t.layer || "")}" placeholder="base, combat…"></label>
-    <label class="fld"><span>Output</span><select id="outSel"><option value="master">Master</option>${outs.map((b) => `<option value="${b.id}" ${t.output === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></label>
+    <label class="fld"><span>Output</span><select id="outSel"><option value="master">Master</option>${outs.map((b) => `<option value="${esc(b.id)}" ${t.output === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></label>
   </aside>
   <div class="chain">
     ${t.kind === "midi" ? `<section class="dev inst ${inst ? "" : "empty"}">
@@ -2005,7 +2005,7 @@ async function renderInspector() {
         ${f.type === "vst3" ? `<div class="dvK"><button class="key" data-vp="${i}">PARAMETERS</button>${liveOk ? `<button class="key" data-win="${i}" title="Open this plugin's window in the live engine">WINDOW</button>` : ""}</div>` : ""}
         ${canSidechain(f) ? `<label class="fld" title="Another track's sound drives this effect's detector (ducking). Plugins without a sidechain input refuse."><span>Sidechain</span>
           <select data-sc="${i}"><option value="">none</option>${S.doc.tracks.filter((x) => x.kind !== "bus" && x.id !== t.id)
-            .map((x) => `<option value="${x.id}" ${f.sidechain === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>` : ""}
+            .map((x) => `<option value="${esc(x.id)}" ${f.sidechain === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>` : ""}
         ${def ? `<div class="dvP">${paramRows(def.params, f.params, `f${i}:`)}</div>` : ""}
       </section><span class="wire"></span>`;
     }).join("")}
