@@ -556,6 +556,42 @@ def test_sfizz_plays_an_sfz_track_in_the_engine_in_tune_and_at_the_players_level
 
 @ENGINE_RUNS
 @SFIZZ
+def test_ogg_samples_play_in_tune_and_a_damaged_one_is_only_silent(tmp_path):
+    """The engine's Ogg decoder (engine/third_party/stb_vorbis): a good file sounds as TuneTrack's own player has it;
+    one whose comment count wraps the old decoder's buffer size is refused, and the track beside it still plays."""
+    import struct
+    import soundfile as sf
+    good = _sfz(tmp_path / "good")
+    x, sr = sf.read(good.parent / "a.wav")
+    sf.write(good.parent / "a.ogg", x, sr, format="OGG", subtype="VORBIS")
+    good.write_text("<region> sample=a.ogg pitch_keycenter=69 ampeg_release=0.05\n", encoding="utf-8")
+    raw = bytearray((good.parent / "a.ogg").read_bytes())
+    at = raw.index(b"\x03vorbis") + 7
+    struct.pack_into("<I", raw, at + 4 + struct.unpack_from("<I", raw, at)[0], 0x20000002)
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "a.ogg").write_bytes(raw)
+    bad = tmp_path / "bad" / "tone.sfz"
+    bad.write_text(good.read_text(encoding="utf-8"), encoding="utf-8")
+    api.project_new("Ogg", folder=str(tmp_path / "song"), tempo=120)
+    api.track_add("Keys", f"sfz:{good}")
+    api.write("Keys", "A4:q!f E5 A3:h | r:w")
+    ref = engine.Renderer(api.load(), backend="dawdreamer")
+    ref.run()
+    api.track_add("Broken", f"sfz:{bad}")
+    api.write("Broken", "A4:q!f E5 A3:h | r:w")
+    p = api.load()
+    got = engine.Renderer(p, backend="engine")
+    got.run()
+    a, b = got.pre[p.tracks[0].id][0], ref.pre[p.tracks[0].id][0]
+    for start, hz in ((0.0, 440.0), (0.5, 659.26), (1.0, 220.0)):
+        i, j = int((start + 0.05) * p.sample_rate), int((start + 0.45) * p.sample_rate)
+        assert abs(_peak_hz(a[i:j], p.sample_rate) - hz) < 3, start
+        assert abs(20 * np.log10(np.sqrt(np.mean(a[i:j] ** 2)) / np.sqrt(np.mean(b[i:j] ** 2)))) < 0.5, start
+    assert np.abs(got.pre[p.tracks[1].id]).max() < 1e-4
+
+
+@ENGINE_RUNS
+@SFIZZ
 def test_an_sfz_tracks_round_robins_depend_on_nothing_but_its_own_notes(tmp_path):
     """sfizz draws random round robins from one generator per process; the engine gives every SFZ instrument its
     own. A track comes out bit for bit the same alone or beside another SFZ track, on one thread or four, and on a

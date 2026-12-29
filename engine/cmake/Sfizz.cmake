@@ -72,6 +72,11 @@ function(tt_add_sfizz target)
     set(SFIZZ_GIT_SUBMODULE_CHECK OFF)
     add_subdirectory("${TT_SFIZZ_DIR}" sfizz EXCLUDE_FROM_ALL)
 
+    # sfizz 1.2.3 reads Ogg samples with stb_vorbis 1.22, where a crafted file can write outside its buffers
+    # (CVE-2023-45675 to 45682, CVE-2026-5316, 5317 and 89266). The copy in third_party/stb_vorbis is found first.
+    target_include_directories(st_audiofile_formats BEFORE PUBLIC
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/stb_vorbis")
+
     target_sources(sfizz_internal PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/SfizzRandom.cpp")
     tt_sfizz_dynamic_crt("${TT_SFIZZ_DIR}")
     target_link_libraries(${target} PRIVATE sfizz::sfizz)

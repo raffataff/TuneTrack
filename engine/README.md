@@ -23,7 +23,9 @@ The first build compiles JUCE (and sfizz) and takes a few minutes; later builds 
 submodules, and not the plugin installer), so that `engine/third_party/sfizz/sfizz-1.2.3/CMakeLists.txt` exists
 (`-DTT_SFIZZ_DIR=<path>` for another place), then configure and build as above. The folder is not in git.
 `cmake/Sfizz.cmake` builds sfizz as a static library into the engine and patches two of its files on configure
-(below). Without it the engine builds as before and SFZ tracks arrive as stems.
+(below). Without it the engine builds as before and SFZ tracks arrive as stems. sfizz's own Ogg decoder is an old
+one with known security holes, so the build uses `third_party/stb_vorbis/stb_vorbis.c` instead: version 1.25,
+unchanged from github.com/nothings/stb commit 033efa1 (public domain). To update it, replace the file and rebuild.
 
 ## Use
 

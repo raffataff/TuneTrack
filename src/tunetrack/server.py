@@ -4,10 +4,13 @@ Hardening against other web pages in the user's browser reaching this local serv
 - every request must carry a Host header naming this server (blocks DNS-rebinding),
 - /api/call needs the per-process session token (embedded in the editor page, which other origins can't read),
   a same-origin Origin header and a JSON content type, and only runs an explicit allowlist of editor operations.
+- the pages carry a Content-Security-Policy: only their own scripts run, whatever a project file has in it.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
 import inspect
 import json
@@ -348,12 +351,23 @@ class _HostGuard:
         await self.inner(scope, receive, send)
 
 
+def _page_policy(html: str, scripts: str = "", styles: str = "", fonts: str = "") -> dict:
+    """The Content-Security-Policy of a page: its own files and the inline scripts it ships with, nothing else. A name
+    or an id in a project somebody else made can then never run as code, wherever the page shows it."""
+    own = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'"
+                  for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    return {"Content-Security-Policy": f"default-src 'self'; script-src 'self'{own}{scripts}; "
+            f"style-src 'self' 'unsafe-inline'{styles}; font-src 'self'{fonts}; img-src 'self' data: blob:; "
+            "media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff"}
+
+
 async def index(_req: Request):
     html = (WEB / "index.html").read_text(encoding="utf-8")
     html = html.replace("</head>", f'<meta name="tt-token" content="{TOKEN}">\n</head>', 1)
     # each script and style by its edit time: a browser that kept the old one asks for the new one after an update
     html = re.sub(r'"/web/([\w.-]+\.(?:js|css))"', lambda m: f'"/web/{m[1]}?v={bench._mtime(WEB / m[1])}"', html)
-    return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-store", **_page_policy(html)})
 
 
 async def static(req: Request):
@@ -369,6 +383,10 @@ async def omniscope(req: Request):
     f = (root / req.path_params["name"]).resolve()
     if root not in f.parents or not f.is_file():
         return Response(status_code=404)
+    if f.suffix == ".html":  # its loudness worklet is a blob, its font comes from Google
+        html = f.read_bytes().decode("utf-8").replace("\r\n", "\n")  # the browser hashes scripts with plain newlines
+        return Response(html, media_type="text/html", headers=_page_policy(
+            html, " blob:", " https://fonts.googleapis.com", " https://fonts.gstatic.com"))
     return FileResponse(f)
 
 
